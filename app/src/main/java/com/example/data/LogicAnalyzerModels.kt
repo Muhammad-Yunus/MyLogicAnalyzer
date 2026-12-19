@@ -36,7 +36,7 @@ enum class CaptureMode(val wireValue: Int, val channelCount: Int, val bytesPerSa
 enum class TriggerMode(val wireValue: Int, val label: String) {
     EDGE(0, "Edge"),
     PATTERN_COMPLEX(1, "Pattern"),
-    PATTERN_FAST(2, "Blast")
+    PATTERN_FAST(2, "Fast")
 }
 
 enum class EdgeType(val label: String, val symbol: String) {
@@ -86,20 +86,20 @@ data class LogicChannelMeta(
 }
 
 data class I2cConfig(
-    val enabled: Boolean = true,
+    val enabled: Boolean = false,
     val sclChannelId: Int = 2,
     val sdaChannelId: Int = 3,
     val clockKhz: Int = 100
 )
 
 data class UartConfig(
-    val enabled: Boolean = true,
+    val enabled: Boolean = false,
     val rxChannelId: Int = 4,
     val baudRate: Int = 115200
 )
 
 data class SpiConfig(
-    val enabled: Boolean = true,
+    val enabled: Boolean = false,
     val sckChannelId: Int = 5,
     val mosiChannelId: Int = 6,
     val misoChannelId: Int? = null,
@@ -281,17 +281,12 @@ data class DeviceInfo(
 
 data class TriggerConfig(
     val mode: TriggerMode = TriggerMode.EDGE,
-    val edgeChannelId: Int = 2,
+    val edgeChannelId: Int = 2, // CH0 (GP2)
     val edgeType: EdgeType = EdgeType.RISING,
     val preTriggerPercent: Int = 25,
-    val totalSamples: Int = 32_768,
+    val totalSamples: Int = 32_767, // Exact 32k preset match (safe for 8/16/24 CH modes)
     val captureMode: CaptureMode = CaptureMode.MODE_8CH,
-    val patternBits: Map<Int, PatternBit> = mapOf(
-        2 to PatternBit.DONT_CARE,
-        3 to PatternBit.HIGH,
-        4 to PatternBit.LOW,
-        5 to PatternBit.DONT_CARE
-    ),
+    val patternBits: Map<Int, PatternBit> = emptyMap(),
     val inverted: Boolean = false,
     val loopCount: Int = 0
 )

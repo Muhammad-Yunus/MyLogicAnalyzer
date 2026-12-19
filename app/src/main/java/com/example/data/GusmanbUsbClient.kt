@@ -87,6 +87,7 @@ class GusmanbUsbClient(private val context: Context) {
 
         private const val BULK_CHUNK_SIZE = 16 * 1024
         private const val CMD_READ_TIMEOUT_MS = 1500
+        private const val CAPTURE_ACK_TIMEOUT_MS = 4000
         private const val WRITE_TIMEOUT_MS = 1500
         private const val TRIGGER_WAIT_TIMEOUT_MS = 15_000L
         private const val STREAM_IDLE_TIMEOUT_MS = 3_500L
@@ -99,6 +100,7 @@ class GusmanbUsbClient(private val context: Context) {
 
     private val ioMutex = Mutex()
     private val captureCancelled = AtomicBoolean(false)
+    private val deviceNeedsAbort = AtomicBoolean(false)
 
     @Volatile private var connection: UsbDeviceConnection? = null
     @Volatile private var commInterface: UsbInterface? = null
@@ -396,7 +398,7 @@ class GusmanbUsbClient(private val context: Context) {
                 return@withContext Result.failure(IllegalStateException("Failed sending DEVICE_INFO frame"))
             }
 
-            val line = readAsciiLineLocked(timeoutMs = CMD_READ_TIMEOUT_MS)
+            val line = readAsciiLineLocked(timeoutMs = CMD_READ_TIMEOUT_MS, skipBlankLines = true)
             if (line.isBlank()) {
                 DiagnosticLogger.e(LOG_PROTO, "Empty response to DEVICE_INFO (firmware may not be gusmanb/logicanalyzer)")
                 return@withContext Result.failure(IllegalStateException("No firmware ID response from device"))
@@ -464,6 +466,27 @@ class GusmanbUsbClient(private val context: Context) {
                 return@withContext Result.failure(OutOfMemoryError(msg))
             }
 
+            // If a prior capture timed out or was cancelled, explicitly abort the RP2350 trigger loop
+            // before sending a new framed CAPTURE_REQUEST so the first frame bytes aren't swallowed.
+            if (deviceNeedsAbort.getAndSet(false)) {
+                abortAndDrainLocked("Pre-capture recovery abort")
+            }
+
+            // Validate trigger parameters against gusmanb firmware limits before sending
+            val maxAllowedCh = when (mode) {
+                CaptureMode.MODE_8CH -> 7
+                CaptureMode.MODE_16CH -> 15
+                CaptureMode.MODE_24CH -> 23
+            }
+            val trigSummary = validateAndDescribeTrigger(triggerConfig, maxAllowedCh)
+            if (trigSummary.errorMessage != null) {
+                DiagnosticLogger.w(LOG_PROTO, "Trigger validation failed: ${trigSummary.errorMessage}")
+                return@withContext Result.failure(IllegalArgumentException(trigSummary.errorMessage))
+            }
+            if (trigSummary.warningMessage != null) {
+                DiagnosticLogger.w(LOG_PROTO, trigSummary.warningMessage)
+            }
+
             val requestPayload = buildCaptureRequestPayload(
                 sampleRateHz = sampleRateHz,
                 preSamples = preSamples,
@@ -474,11 +497,10 @@ class GusmanbUsbClient(private val context: Context) {
                 firmwareMajorVersion = firmwareMajorVersion
             )
             val frame = buildEscapedFrame(requestPayload)
-            val trigCh = gpioToFirmwareChannel(triggerConfig.edgeChannelId)
             val fwChannels = channels.joinToString(",") { "CH${gpioToFirmwareChannel(it.id)}(GP${it.id})" }
             DiagnosticLogger.i(
                 LOG_PROTO,
-                "TX CAPTURE_REQUEST: fw=\"$lastFirmwareVersion\"(v$firmwareMajorVersion) mode=${mode.name} freq=${sampleRateHz}Hz pre=$preSamples post=$postSamples loop=$loops trig=${triggerConfig.mode.name} ch=$trigCh(GP${triggerConfig.edgeChannelId}) [$fwChannels]",
+                "TX CAPTURE_REQUEST: fw=\"$lastFirmwareVersion\"(v$firmwareMajorVersion) mode=${mode.name} freq=${sampleRateHz}Hz pre=$preSamples post=$postSamples loop=$loops ${trigSummary.logDetail} [$fwChannels]",
                 "payload=${requestPayload.size}B frame=${frame.size}B hex=${DiagnosticLogger.hexPreview(frame, maxBytes = frame.size)}"
             )
 
@@ -488,18 +510,36 @@ class GusmanbUsbClient(private val context: Context) {
             }
 
             // Step 1: Read firmware acknowledgment line (CAPTURE_STARTED or CAPTURE_ERROR)
-            val ack = readAsciiLineLocked(timeoutMs = CMD_READ_TIMEOUT_MS * 2)
+            val ack = readCaptureAckLocked(timeoutMs = CAPTURE_ACK_TIMEOUT_MS)
             DiagnosticLogger.i(LOG_PROTO, "RX CAPTURE_ACK: \"$ack\"")
             if (ack.contains("ERROR", ignoreCase = true) || ack.isBlank()) {
-                val detail = when {
-                    ack.isBlank() -> "Timeout waiting for CAPTURE_STARTED ack (fw=$lastFirmwareVersion)"
-                    sampleRateHz > 120_000_000L ->
-                        "Firmware \"$lastFirmwareVersion\" rejected ${sampleRateHz / 1_000_000} MS/s ($ack). Verify Pico 2 firmware supports 200/400 MHz OC or try 120 MS/s."
-                    else -> "Firmware \"$lastFirmwareVersion\" rejected capture: $ack"
+                val detail = if (ack.isBlank()) {
+                    // Attempt non-destructive abort + DEVICE_INFO probe to distinguish stuck trigger vs hung firmware
+                    abortAndDrainLocked("Ack-timeout recovery abort")
+                    val probeReply = probeDeviceAliveLocked()
+                    DiagnosticLogger.w(
+                        LOG_PROTO,
+                        "Post-timeout DEVICE_INFO probe: ${if (probeReply.isBlank()) "NO RESPONSE (device likely hung)" else "\"$probeReply\""}"
+                    )
+                    when {
+                        probeReply.isBlank() && sampleRateHz > 120_000_000L ->
+                            "No CAPTURE_STARTED ack and Pico 2 stopped responding at ${sampleRateHz / 1_000_000} MS/s (fw=$lastFirmwareVersion). Replug USB OTG and try 120 MS/s or 100 MS/s."
+                        probeReply.isBlank() ->
+                            "Timeout waiting for CAPTURE_STARTED ack — Pico 2 stopped responding (fw=$lastFirmwareVersion). Try replugging USB OTG."
+                        sampleRateHz > 120_000_000L ->
+                            "Timeout waiting for CAPTURE_STARTED ack (device alive after reset). ${sampleRateHz / 1_000_000} MS/s may not be supported for ${triggerConfig.mode.label} mode on \"$lastFirmwareVersion\" — try 120 MS/s."
+                        else ->
+                            "Timeout waiting for CAPTURE_STARTED ack (device recovered after reset; fw=$lastFirmwareVersion). Retry capture or check trigger settings."
+                    }
+                } else if (sampleRateHz > 120_000_000L) {
+                    "Firmware \"$lastFirmwareVersion\" rejected ${sampleRateHz / 1_000_000} MS/s ($ack). Verify Pico 2 firmware supports 200/400 MHz OC or try 120 MS/s."
+                } else {
+                    "Firmware \"$lastFirmwareVersion\" rejected capture: $ack"
                 }
                 return@withContext Result.failure(IllegalStateException(detail))
             }
 
+            deviceNeedsAbort.set(true)
             onStageChanged(ConnectionState.CAPTURING, "Armed • waiting for RP2350 trigger…")
 
             // Step 2: Wait for first 4-byte LE sample count header (hardware holds until trigger fires)
@@ -509,18 +549,31 @@ class GusmanbUsbClient(private val context: Context) {
                 offset = 0,
                 length = 4,
                 totalTimeoutMs = TRIGGER_WAIT_TIMEOUT_MS,
-                sendAbortOnCancel = true
+                sendAbortOnExit = true
             )
             if (!headerOk) {
                 if (captureCancelled.get()) {
+                    deviceNeedsAbort.set(false)
                     DiagnosticLogger.w(LOG_PROTO, "Capture cancelled while waiting for trigger")
                     return@withContext Result.failure(IllegalStateException("Capture cancelled"))
                 }
-                return@withContext Result.failure(IllegalStateException("Trigger wait timeout (${TRIGGER_WAIT_TIMEOUT_MS}ms)"))
+                // Always send abort + drain after trigger timeout so RP2350 doesn't stay stuck armed
+                abortAndDrainLocked("Trigger timeout abort")
+                deviceNeedsAbort.set(false)
+                val hint = if (triggerConfig.mode == TriggerMode.EDGE) {
+                    "Check edge pin CH${gpioToFirmwareChannel(triggerConfig.edgeChannelId)}(GP${triggerConfig.edgeChannelId}) has transitions."
+                } else {
+                    "Check pattern matches active pins (interior X bits are treated as 0 by hardware)."
+                }
+                return@withContext Result.failure(
+                    IllegalStateException("Trigger wait timeout (${TRIGGER_WAIT_TIMEOUT_MS / 1000}s). $hint")
+                )
             }
 
             val sampleCount = ByteBuffer.wrap(countHeader).order(ByteOrder.LITTLE_ENDIAN).int
             if (sampleCount <= 0 || sampleCount > mode.maxSamples + 4096) {
+                abortAndDrainLocked("Invalid sample count recovery")
+                deviceNeedsAbort.set(false)
                 val msg = "Invalid sample count header from firmware: $sampleCount (header=${DiagnosticLogger.hexPreview(countHeader)})"
                 DiagnosticLogger.e(LOG_PROTO, msg)
                 return@withContext Result.failure(IllegalStateException(msg))
@@ -603,6 +656,7 @@ class GusmanbUsbClient(private val context: Context) {
 
             val elapsedMs = ((System.nanoTime() - startNanos) / 1_000_000L).coerceAtLeast(1L)
             val kbps = (bytesReadTotal / 1024f) / (elapsedMs / 1000f)
+            deviceNeedsAbort.set(false)
             DiagnosticLogger.i(
                 LOG_PROTO,
                 "Buffer read complete: $sampleIdx/$sampleCount samples ($bytesReadTotal B) in ${elapsedMs}ms (${String.format(Locale.US, "%.1f", kbps)} KB/s)"
@@ -629,6 +683,7 @@ class GusmanbUsbClient(private val context: Context) {
      */
     fun cancelCapture() {
         captureCancelled.set(true)
+        deviceNeedsAbort.set(true)
         DiagnosticLogger.w(LOG_PROTO, "Capture abort requested (flag set)")
         val conn = connection ?: return
         val epOut = writeEndpoint ?: return
@@ -672,6 +727,80 @@ class GusmanbUsbClient(private val context: Context) {
      *                   [v6: loopCount, measureBursts, captureMode, 0]
      * Total: 1 (cmd) + 48 (sizeof(CAPTURE_REQUEST)) = 49 bytes.
      */
+    private data class TriggerValidationResult(
+        val logDetail: String,
+        val warningMessage: String? = null,
+        val errorMessage: String? = null
+    )
+
+    private fun validateAndDescribeTrigger(
+        triggerConfig: TriggerConfig,
+        maxAllowedCh: Int
+    ): TriggerValidationResult {
+        if (triggerConfig.mode == TriggerMode.EDGE) {
+            val trigCh = gpioToFirmwareChannel(triggerConfig.edgeChannelId)
+            if (trigCh !in 0..maxAllowedCh) {
+                return TriggerValidationResult(
+                    logDetail = "trig=EDGE ch=$trigCh(out-of-range)",
+                    errorMessage = "Edge trigger CH$trigCh is outside current mode (CH0–CH$maxAllowedCh)."
+                )
+            }
+            val inv = (triggerConfig.edgeType == EdgeType.FALLING) xor triggerConfig.inverted
+            return TriggerValidationResult(
+                logDetail = "trig=EDGE ch=$trigCh(GP${triggerConfig.edgeChannelId}) inv=${if (inv) 1 else 0}"
+            )
+        }
+
+        val activePins = triggerConfig.patternBits
+            .filter { (gpio, bit) -> bit != PatternBit.DONT_CARE && gpioToFirmwareChannel(gpio) in 0..maxAllowedCh }
+            .keys
+            .sortedBy { gpioToFirmwareChannel(it) }
+
+        if (activePins.isEmpty()) {
+            return TriggerValidationResult(
+                logDetail = "trig=${triggerConfig.mode.name} empty",
+                errorMessage = "Set at least one probe to 1 or 0 in Pattern Mask (or switch to Edge trigger)."
+            )
+        }
+
+        val baseCh = gpioToFirmwareChannel(activePins.first())
+        val maxCh = gpioToFirmwareChannel(activePins.last())
+        val spanCount = maxCh - baseCh + 1
+
+        if (triggerConfig.mode == TriggerMode.PATTERN_FAST && spanCount > 5) {
+            return TriggerValidationResult(
+                logDetail = "trig=PATTERN_FAST base=CH$baseCh count=$spanCount",
+                errorMessage = "Fast pattern trigger supports max 5 contiguous channels (CH$baseCh–CH$maxCh spans $spanCount). Narrow the pins or switch to Pattern mode."
+            )
+        }
+        if (spanCount > 16) {
+            return TriggerValidationResult(
+                logDetail = "trig=${triggerConfig.mode.name} base=CH$baseCh count=$spanCount",
+                errorMessage = "Pattern trigger spans $spanCount channels (CH$baseCh–CH$maxCh), max is 16 contiguous channels."
+            )
+        }
+
+        var value = 0
+        var hasGap = false
+        val patternStr = buildString {
+            for (i in 0 until spanCount) {
+                val targetCh = baseCh + i
+                val gpio = CaptureBuffer.PICO2_PIN_MAP.getOrNull(targetCh)
+                val bit = if (gpio != null) triggerConfig.patternBits[gpio] ?: PatternBit.DONT_CARE else PatternBit.DONT_CARE
+                if (bit == PatternBit.DONT_CARE) hasGap = true
+                if (bit == PatternBit.HIGH) value = value or (1 shl i)
+                append(if (bit == PatternBit.HIGH) '1' else '0')
+            }
+        }
+        val warning = if (hasGap) {
+            "Pattern CH$baseCh..CH$maxCh has interior X pin(s); hardware treats them as 0 (effective bits LSB->MSB: $patternStr)."
+        } else null
+        return TriggerValidationResult(
+            logDetail = "trig=${triggerConfig.mode.name} base=CH$baseCh count=$spanCount val=0x${value.toString(16)}(lsb:$patternStr)",
+            warningMessage = warning
+        )
+    }
+
     internal fun buildCaptureRequestPayload(
         sampleRateHz: Long,
         preSamples: Int,
@@ -685,26 +814,34 @@ class GusmanbUsbClient(private val context: Context) {
         out.write(CMD_CAPTURE_REQUEST)
         out.write(triggerConfig.mode.wireValue and 0xFF) // +0 triggerType
 
+        val maxAllowedChForTrig = when (mode) {
+            CaptureMode.MODE_8CH -> 7
+            CaptureMode.MODE_16CH -> 15
+            CaptureMode.MODE_24CH -> 23
+        }
+
         if (triggerConfig.mode == TriggerMode.EDGE) {
-            out.write(gpioToFirmwareChannel(triggerConfig.edgeChannelId) and 0xFF) // +1 trigger
+            val ch = gpioToFirmwareChannel(triggerConfig.edgeChannelId).coerceIn(0, maxAllowedChForTrig)
+            out.write(ch and 0xFF)            // +1 trigger
             val inverted = (triggerConfig.edgeType == EdgeType.FALLING) xor triggerConfig.inverted
             out.write(if (inverted) 1 else 0) // +2 inverted
             out.write(0)                      // +3 alignment pad for uint16_t
             writeShortLE(out, 0)              // +4..5 triggerValue
         } else {
             // Pattern trigger: derive base logical channel, contiguous count, and target bitmask
-            // strictly from pins explicitly set to HIGH or LOW (ignore DONT_CARE entries).
+            // strictly from active pins within the current capture mode.
             val activePins = triggerConfig.patternBits
-                .filterValues { it != PatternBit.DONT_CARE }
+                .filter { (gpio, bit) -> bit != PatternBit.DONT_CARE && gpioToFirmwareChannel(gpio) in 0..maxAllowedChForTrig }
                 .keys
-                .sorted()
+                .sortedBy { gpioToFirmwareChannel(it) }
             val baseGpio = activePins.firstOrNull() ?: triggerConfig.edgeChannelId
-            val baseChannel = gpioToFirmwareChannel(baseGpio)
+            val baseChannel = gpioToFirmwareChannel(baseGpio).coerceIn(0, maxAllowedChForTrig)
+            val maxCount = if (triggerConfig.mode == TriggerMode.PATTERN_FAST) 5 else 16
             val count = if (activePins.isEmpty()) {
                 1
             } else {
                 val maxCh = gpioToFirmwareChannel(activePins.last())
-                (maxCh - baseChannel + 1).coerceIn(1, 16)
+                (maxCh - baseChannel + 1).coerceIn(1, maxCount)
             }
             var value = 0
             for (i in 0 until count) {
@@ -791,9 +928,10 @@ class GusmanbUsbClient(private val context: Context) {
     private fun writeAllLocked(data: ByteArray): Boolean {
         val conn = connection ?: return false
         val epOut = writeEndpoint ?: return false
+        val maxPkt = epOut.maxPacketSize.coerceAtLeast(64)
         var offset = 0
         while (offset < data.size) {
-            val chunk = minOf(data.size - offset, 64)
+            val chunk = minOf(data.size - offset, maxPkt)
             val slice = if (offset == 0 && chunk == data.size) data else data.copyOfRange(offset, offset + chunk)
             val written = conn.bulkTransfer(epOut, slice, slice.size, WRITE_TIMEOUT_MS)
             if (written <= 0) {
@@ -801,6 +939,10 @@ class GusmanbUsbClient(private val context: Context) {
                 return false
             }
             offset += written
+        }
+        // Send zero-length packet if transfer lands on exact USB FS bulk packet boundary
+        if (data.isNotEmpty() && data.size % maxPkt == 0) {
+            conn.bulkTransfer(epOut, ByteArray(0), 0, 200)
         }
         return true
     }
@@ -811,7 +953,61 @@ class GusmanbUsbClient(private val context: Context) {
         conn.bulkTransfer(epOut, byteArrayOf(value), 1, 200)
     }
 
-    private fun readAsciiLineLocked(timeoutMs: Int): String {
+    private fun abortAndDrainLocked(reason: String) {
+        DiagnosticLogger.w(LOG_PROTO, "$reason: sending 0xFF abort and draining FIFO")
+        sendRawByteLocked(CMD_STOP_CAPTURE.toByte())
+        try {
+            Thread.sleep(100L)
+        } catch (_: InterruptedException) {
+            Thread.currentThread().interrupt()
+        }
+        drainInputBufferLocked()
+    }
+
+    private fun probeDeviceAliveLocked(): String {
+        val frame = buildEscapedFrame(byteArrayOf(CMD_DEVICE_INFO.toByte()))
+        if (!writeAllLocked(frame)) return ""
+        return readAsciiLineLocked(timeoutMs = 800, skipBlankLines = true)
+    }
+
+    private fun readCaptureAckLocked(timeoutMs: Int): String {
+        val conn = connection ?: return ""
+        val epIn = readEndpoint ?: return ""
+        val lineBuf = ByteArrayOutputStream(64)
+        val buf = ByteArray(256)
+        val deadlineNanos = System.nanoTime() + timeoutMs * 1_000_000L
+        var lastNonEmpty = ""
+
+        while (System.nanoTime() < deadlineNanos) {
+            val n = conn.bulkTransfer(epIn, buf, buf.size, 250)
+            if (n > 0) {
+                for (i in 0 until n) {
+                    val b = buf[i].toInt() and 0xFF
+                    if (b == '\n'.code) {
+                        val line = lineBuf.toString("US-ASCII").trim()
+                        lineBuf.reset()
+                        if (line.isNotEmpty()) {
+                            lastNonEmpty = line
+                            DiagnosticLogger.d(LOG_PROTO, "RX ack candidate: \"$line\"")
+                            if (line.contains("STARTED", ignoreCase = true) ||
+                                line.contains("ERROR", ignoreCase = true)
+                            ) {
+                                return line
+                            }
+                        }
+                    } else if (b != '\r'.code && lineBuf.size() < MAX_HEADER_LINE_BYTES) {
+                        lineBuf.write(b)
+                    }
+                }
+            } else if (!isOpen()) {
+                break
+            }
+        }
+        val tail = lineBuf.toString("US-ASCII").trim()
+        return tail.ifEmpty { lastNonEmpty }
+    }
+
+    private fun readAsciiLineLocked(timeoutMs: Int, skipBlankLines: Boolean = false): String {
         val conn = connection ?: return ""
         val epIn = readEndpoint ?: return ""
         val out = ByteArrayOutputStream(64)
@@ -824,9 +1020,14 @@ class GusmanbUsbClient(private val context: Context) {
                 for (i in 0 until n) {
                     val b = buf[i].toInt() and 0xFF
                     if (b == '\n'.code) {
-                        return out.toString("US-ASCII").trim()
+                        val line = out.toString("US-ASCII").trim()
+                        out.reset()
+                        if (!skipBlankLines || line.isNotEmpty()) {
+                            return line
+                        }
+                    } else if (b != '\r'.code) {
+                        out.write(b)
                     }
-                    if (b != '\r'.code) out.write(b)
                 }
             } else if (!isOpen()) {
                 break
@@ -840,7 +1041,7 @@ class GusmanbUsbClient(private val context: Context) {
         offset: Int,
         length: Int,
         totalTimeoutMs: Long,
-        sendAbortOnCancel: Boolean
+        sendAbortOnExit: Boolean
     ): Boolean {
         val conn = connection ?: return false
         val epIn = readEndpoint ?: return false
@@ -850,7 +1051,7 @@ class GusmanbUsbClient(private val context: Context) {
 
         while (read < length && System.nanoTime() < deadlineNanos && currentCoroutineContext().isActive) {
             if (captureCancelled.get()) {
-                if (sendAbortOnCancel) sendRawByteLocked(CMD_STOP_CAPTURE.toByte())
+                if (sendAbortOnExit) sendRawByteLocked(CMD_STOP_CAPTURE.toByte())
                 return false
             }
             val n = conn.bulkTransfer(epIn, tmp, length - read, 250)
@@ -860,6 +1061,9 @@ class GusmanbUsbClient(private val context: Context) {
             } else if (!isOpen()) {
                 return false
             }
+        }
+        if (read < length && sendAbortOnExit) {
+            sendRawByteLocked(CMD_STOP_CAPTURE.toByte())
         }
         return read == length
     }
@@ -927,6 +1131,7 @@ class GusmanbUsbClient(private val context: Context) {
             writeEndpoint = null
             activeDevice = null
             lastFirmwareVersion = "unknown"
+            deviceNeedsAbort.set(false)
         }
     }
 }

@@ -45,6 +45,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.R
+import com.example.data.CaptureBuffer
 import com.example.data.CaptureMode
 import com.example.data.EdgeType
 import com.example.data.LogicAnalyzerUiState
@@ -53,6 +54,7 @@ import com.example.data.TriggerMode
 import com.example.ui.theme.BackgroundCharcoal
 import com.example.ui.theme.BorderStroke
 import com.example.ui.theme.BorderSubtle
+import com.example.ui.theme.ChannelAmber
 import com.example.ui.theme.CoralEnd
 import com.example.ui.theme.CoralPrimary
 import com.example.ui.theme.CoralStart
@@ -261,6 +263,16 @@ fun TriggerConfigScreen(
                         }
                     }
                 }
+                val selectedEdgeCh = modeChannels.firstOrNull { it.id == trig.edgeChannelId }
+                if (trig.mode == TriggerMode.EDGE && selectedEdgeCh != null && !selectedEdgeCh.enabled) {
+                    Spacer(modifier = Modifier.height(8.dp))
+                    Text(
+                        "Warning: ${selectedEdgeCh.pinLabel} is hidden/disabled in Settings — enable it to inspect the trigger waveform.",
+                        color = ChannelAmber,
+                        fontFamily = InterFontFamily,
+                        fontSize = 11.sp
+                    )
+                }
             }
         }
 
@@ -318,6 +330,54 @@ fun TriggerConfigScreen(
                             Text("${ch.pinLabel}: ${bit.symbol}", style = MonoStyles.readoutSmall.copy(color = ch.color, fontWeight = FontWeight.SemiBold))
                             Text(ch.alias, fontSize = 9.sp, color = TextMuted, fontFamily = InterFontFamily, maxLines = 1, overflow = TextOverflow.Ellipsis)
                         }
+                    }
+                }
+                val activePatternEntries = modeChannels.filter { ch ->
+                    (trig.patternBits[ch.id] ?: PatternBit.DONT_CARE) != PatternBit.DONT_CARE
+                }
+                Spacer(modifier = Modifier.height(10.dp))
+                if (activePatternEntries.isEmpty()) {
+                    Text(
+                        "No active bits set — tap probe(s) above to select 1 or 0 for Pattern/Fast trigger.",
+                        color = if (trig.mode != TriggerMode.EDGE) ChannelAmber else TextMuted,
+                        fontFamily = InterFontFamily,
+                        fontSize = 11.sp
+                    )
+                } else {
+                    val firstCh = activePatternEntries.first()
+                    val lastCh = activePatternEntries.last()
+                    val baseIdx = CaptureBuffer.gpioToChannelIndex(firstCh.id)
+                    val endIdx = CaptureBuffer.gpioToChannelIndex(lastCh.id)
+                    val span = endIdx - baseIdx + 1
+                    var hasInteriorX = false
+                    val bitString = buildString {
+                        for (idx in baseIdx..endIdx) {
+                            val ch = modeChannels.getOrNull(idx)
+                            val bit = if (ch != null) trig.patternBits[ch.id] ?: PatternBit.DONT_CARE else PatternBit.DONT_CARE
+                            if (bit == PatternBit.DONT_CARE) hasInteriorX = true
+                            append(if (bit == PatternBit.HIGH) '1' else '0')
+                        }
+                    }
+                    Text(
+                        "HW range: ${firstCh.pinLabel}–${lastCh.pinLabel} ($span bit) • LSB→MSB: $bitString",
+                        style = MonoStyles.readoutSmall.copy(color = TextSecondary, fontSize = 10.5.sp)
+                    )
+                    if (trig.mode == TriggerMode.PATTERN_FAST && span > 5) {
+                        Spacer(modifier = Modifier.height(4.dp))
+                        Text(
+                            "Fast mode supports max 5 contiguous channels (currently $span). Narrow pins or select Pattern mode.",
+                            color = CoralPrimary,
+                            fontFamily = InterFontFamily,
+                            fontSize = 11.sp
+                        )
+                    } else if (hasInteriorX) {
+                        Spacer(modifier = Modifier.height(4.dp))
+                        Text(
+                            "Note: Hardware has no don't-care mask inside a range — interior X pins are matched as 0.",
+                            color = ChannelAmber,
+                            fontFamily = InterFontFamily,
+                            fontSize = 11.sp
+                        )
                     }
                 }
             }
