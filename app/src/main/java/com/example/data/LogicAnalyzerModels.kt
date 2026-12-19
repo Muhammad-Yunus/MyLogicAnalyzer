@@ -1,6 +1,11 @@
 package com.example.data
 
 import androidx.compose.ui.graphics.Color
+import com.example.ui.theme.ChannelAmber
+import com.example.ui.theme.ChannelCyan
+import com.example.ui.theme.ChannelGreen
+import com.example.ui.theme.ChannelMagenta
+import com.example.ui.theme.ChannelPurple
 
 enum class AppTab {
     WAVEFORM,
@@ -21,7 +26,6 @@ enum class ConnectionState(val badgeLabel: String) {
 
 /**
  * Native capture width modes in gusmanb/logicanalyzer firmware.
- * Channel selection for 8ch/16ch modes must be contiguous starting from base pin.
  */
 enum class CaptureMode(val wireValue: Int, val channelCount: Int, val bytesPerSample: Int, val maxSamples: Int) {
     MODE_8CH(0, 8, 1, 131_071),
@@ -70,13 +74,49 @@ enum class BubbleKind {
  * Metadata for a physical GPIO channel mapped to a bit position inside `CaptureBuffer.packedSamples`.
  */
 data class LogicChannelMeta(
-    val id: Int,          // Physical GPIO pin index (0..23)
+    val id: Int,          // Physical GPIO pin number on RP2350 (2..22, 26..28)
     val bitIndex: Int,    // Bit index inside packedSamples Int (0..23)
     val pinLabel: String, // e.g., "GP2"
-    val alias: String,    // e.g., "SCL"
+    val alias: String,    // User-editable label, e.g., "SCL"
     val color: Color,
     val enabled: Boolean = true
 )
+
+data class I2cConfig(
+    val enabled: Boolean = true,
+    val sclChannelId: Int = 2,
+    val sdaChannelId: Int = 3,
+    val clockKhz: Int = 100
+)
+
+data class UartConfig(
+    val enabled: Boolean = true,
+    val rxChannelId: Int = 4,
+    val baudRate: Int = 115200
+)
+
+data class SpiConfig(
+    val enabled: Boolean = true,
+    val sckChannelId: Int = 5,
+    val mosiChannelId: Int = 6,
+    val misoChannelId: Int? = null,
+    val csChannelId: Int? = null
+)
+
+data class ProtocolConfig(
+    val i2c: I2cConfig = I2cConfig(),
+    val uart: UartConfig = UartConfig(),
+    val spi: SpiConfig = SpiConfig()
+) {
+    fun summarySubtitle(): String {
+        val parts = buildList {
+            if (i2c.enabled) add("I2C (GP${i2c.sclChannelId}/GP${i2c.sdaChannelId})")
+            if (uart.enabled) add("UART (GP${uart.rxChannelId})")
+            if (spi.enabled) add("SPI (GP${spi.sckChannelId}/GP${spi.mosiChannelId})")
+        }
+        return if (parts.isEmpty()) "All protocol decoders disabled" else parts.joinToString(" • ")
+    }
+}
 
 data class I2cBubble(
     val id: String,
@@ -110,7 +150,9 @@ data class UartPreview(
 data class SpiPreview(
     val sckLabel: String,
     val mosiLabel: String,
+    val misoLabel: String?,
     val hexPreview: String,
+    val misoHexPreview: String?,
     val byteCount: Int
 )
 
@@ -149,30 +191,69 @@ class CaptureBuffer(
         }
 
     companion object {
-        fun empty(sampleRateHz: Long = 100_000_000L, mode: CaptureMode = CaptureMode.MODE_8CH): CaptureBuffer =
-            CaptureBuffer(
-                sampleRateHz = sampleRateHz,
-                captureMode = mode,
-                totalPoints = 0,
-                durationUs = 0f,
-                bufferSizeBytes = 0,
-                channels = defaultChannels(),
-                packedSamples = IntArray(0),
-                i2cBubbles = emptyList(),
-                decodedPackets = emptyList(),
-                uartPreview = null,
-                spiPreview = null,
-                transferTimeMs = 0L,
-                transferThroughputKbps = 0f,
-                capturedAtMillis = 0L
-            )
+        /** Official RP2350/Pico `pinMap[]` from `gusmanb/logicanalyzer` firmware (24 channels). */
+        val PICO2_PIN_MAP: IntArray = intArrayOf(
+            2, 3, 4, 5, 6, 7, 8, 9,
+            10, 11, 12, 13, 14, 15, 16, 17,
+            18, 19, 20, 21, 22, 26, 27, 28
+        )
 
-        fun defaultChannels(): List<LogicChannelMeta> = listOf(
-            LogicChannelMeta(2, 0, "GP2", "SCL", com.example.ui.theme.ChannelCyan, true),
-            LogicChannelMeta(3, 1, "GP3", "SDA", com.example.ui.theme.ChannelAmber, true),
-            LogicChannelMeta(4, 2, "GP4", "UART RX", com.example.ui.theme.ChannelMagenta, true),
-            LogicChannelMeta(5, 3, "GP5", "SPI SCK", com.example.ui.theme.ChannelGreen, true),
-            LogicChannelMeta(6, 4, "GP6", "SPI MOSI", com.example.ui.theme.ChannelPurple, true),
+        private val CHANNEL_PALETTE = listOf(
+            ChannelCyan,
+            ChannelAmber,
+            ChannelMagenta,
+            ChannelGreen,
+            ChannelPurple,
+            Color(0xFFFB923C), // Orange
+            Color(0xFF2DD4BF), // Teal
+            Color(0xFFF472B6), // Rose
+            Color(0xFF60A5FA), // Sky Blue
+            Color(0xFFA3E635), // Lime
+            Color(0xFFC084FC), // Violet
+            Color(0xFFFBBF24)  // Gold
+        )
+
+        fun allChannels24(): List<LogicChannelMeta> = PICO2_PIN_MAP.mapIndexed { idx, gpio ->
+            val defaultAlias = when (gpio) {
+                2 -> "SCL"
+                3 -> "SDA"
+                4 -> "UART RX"
+                5 -> "SPI SCK"
+                6 -> "SPI MOSI"
+                else -> "CH$idx"
+            }
+            LogicChannelMeta(
+                id = gpio,
+                bitIndex = idx,
+                pinLabel = "GP$gpio",
+                alias = defaultAlias,
+                color = CHANNEL_PALETTE[idx % CHANNEL_PALETTE.size],
+                enabled = idx < 8 // All 8 channels in default MODE_8CH start enabled
+            )
+        }
+
+        fun defaultChannelsForMode(mode: CaptureMode): List<LogicChannelMeta> =
+            allChannels24().take(mode.channelCount)
+
+        fun empty(
+            sampleRateHz: Long = 100_000_000L,
+            mode: CaptureMode = CaptureMode.MODE_8CH,
+            channels: List<LogicChannelMeta> = defaultChannelsForMode(mode)
+        ): CaptureBuffer = CaptureBuffer(
+            sampleRateHz = sampleRateHz,
+            captureMode = mode,
+            totalPoints = 0,
+            durationUs = 0f,
+            bufferSizeBytes = 0,
+            channels = channels,
+            packedSamples = IntArray(0),
+            i2cBubbles = emptyList(),
+            decodedPackets = emptyList(),
+            uartPreview = null,
+            spiPreview = null,
+            transferTimeMs = 0L,
+            transferThroughputKbps = 0f,
+            capturedAtMillis = 0L
         )
     }
 }
@@ -199,7 +280,7 @@ data class TriggerConfig(
         2 to PatternBit.DONT_CARE,
         3 to PatternBit.HIGH,
         4 to PatternBit.LOW,
-        5 to PatternBit.DONT_CARE,
+        5 to PatternBit.DONT_CARE
     ),
     val inverted: Boolean = false,
     val loopCount: Int = 0
@@ -228,9 +309,11 @@ data class LogicAnalyzerUiState(
     val sampleRateMsps: Int = 100,
     val availableSampleRatesMsps: List<Int> = listOf(1, 5, 10, 20, 25, 50, 100, 120),
     val deviceInfo: DeviceInfo? = null,
+    val allChannels: List<LogicChannelMeta> = CaptureBuffer.allChannels24(),
     val captureBuffer: CaptureBuffer = CaptureBuffer.empty(),
     val decimatedTraces: List<DecimatedChannelTrace> = emptyList(),
     val triggerConfig: TriggerConfig = TriggerConfig(),
+    val protocolConfig: ProtocolConfig = ProtocolConfig(),
     val viewportStartUs: Float = 0f,
     val viewportSpanUs: Float = 250f,
     val cursor1Us: Float = 50.0f,
@@ -241,11 +324,15 @@ data class LogicAnalyzerUiState(
     val lastExportPath: String? = null,
     val showSampleRateMenu: Boolean = false,
     val showExportSheet: Boolean = false,
-    val enabledChannelMask: Set<Int> = setOf(2, 3, 4, 5, 6),
-    val i2cClockKhz: Int = 100,
-    val uartBaudRate: Int = 115200,
     val logFilterLevel: LogLevel? = null
 ) {
+    /** Channels available in the currently selected capture width mode (8, 16, or 24). */
+    val activeModeChannels: List<LogicChannelMeta>
+        get() = allChannels.take(triggerConfig.captureMode.channelCount)
+
+    val i2cClockKhz: Int get() = protocolConfig.i2c.clockKhz
+    val uartBaudRate: Int get() = protocolConfig.uart.baudRate
+
     val isHardwareConnected: Boolean
         get() = connectionState == ConnectionState.CONNECTED ||
             connectionState == ConnectionState.CAPTURING ||
@@ -253,4 +340,6 @@ data class LogicAnalyzerUiState(
 
     val deltaTimeUs: Float get() = kotlin.math.abs(cursor2Us - cursor1Us)
     val deltaFreqKhz: Float get() = if (deltaTimeUs > 0.001f) 1000f / deltaTimeUs else 0f
+
+    fun channelById(gpioId: Int): LogicChannelMeta? = allChannels.firstOrNull { it.id == gpioId }
 }

@@ -111,6 +111,7 @@ fun WaveformViewportCanvas(
     onMoveCursor2: (Float) -> Unit,
     onDoubleTapReset: () -> Unit,
     onScanUsb: () -> Unit,
+    showI2cTrack: Boolean = true,
     modifier: Modifier = Modifier
 ) {
     val textMeasurer = rememberTextMeasurer()
@@ -129,8 +130,9 @@ fun WaveformViewportCanvas(
     val latestOnReset by rememberUpdatedState(onDoubleTapReset)
 
     val visibleChannels = captureBuffer.channels.filter { it.enabled }
-    val topChannels = visibleChannels.filter { it.id <= 3 }
-    val bottomChannels = visibleChannels.filter { it.id > 3 }
+    val splitIndex = if (showI2cTrack && visibleChannels.size >= 2) 2 else visibleChannels.size
+    val topChannels = visibleChannels.take(splitIndex)
+    val bottomChannels = visibleChannels.drop(splitIndex)
     val traceMap = decimatedTraces.associateBy { it.channel.id }
 
     Column(
@@ -156,20 +158,22 @@ fun WaveformViewportCanvas(
                     topChannels.forEach { ch ->
                         ChannelLabelCell(ch.pinLabel, ch.alias, ch.color, Modifier.weight(1f))
                     }
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .weight(0.72f),
-                        contentAlignment = Alignment.CenterEnd
-                    ) {
-                        Text(
-                            text = "I2C",
-                            color = ChannelCyan,
-                            fontFamily = InterFontFamily,
-                            fontWeight = FontWeight.SemiBold,
-                            fontSize = 12.sp,
-                            modifier = Modifier.padding(end = 8.dp)
-                        )
+                    if (showI2cTrack) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .weight(0.72f),
+                            contentAlignment = Alignment.CenterEnd
+                        ) {
+                            Text(
+                                text = "I2C",
+                                color = ChannelCyan,
+                                fontFamily = InterFontFamily,
+                                fontWeight = FontWeight.SemiBold,
+                                fontSize = 12.sp,
+                                modifier = Modifier.padding(end = 8.dp)
+                            )
+                        }
                     }
                     bottomChannels.forEach { ch ->
                         ChannelLabelCell(ch.pinLabel, ch.alias, ch.color, Modifier.weight(1f))
@@ -278,7 +282,8 @@ fun WaveformViewportCanvas(
                         t += stepUs
                     }
 
-                    val totalWeight = topChannels.size + 0.72f + bottomChannels.size
+                    val i2cWeight = if (showI2cTrack) 0.72f else 0f
+                    val totalWeight = (topChannels.size + i2cWeight + bottomChannels.size).coerceAtLeast(1f)
                     var curY = topPx
 
                     clipRect(0f, topPx, w, plotBottom) {
@@ -289,15 +294,17 @@ fun WaveformViewportCanvas(
                             drawLine(GridLineMinor, Offset(0f, curY), Offset(w, curY), 0.6.dp.toPx())
                         }
 
-                        val decoderH = plotHeight * (0.72f / totalWeight)
-                        if (captureBuffer.i2cBubbles.isNotEmpty()) {
-                            drawI2cDecoderTrack(captureBuffer.i2cBubbles, ::usToX, curY, decoderH, w, textMeasurer)
-                        } else {
-                            val midY = curY + decoderH * 0.5f
-                            drawLine(GridLineMajor, Offset(0f, midY), Offset(w, midY), 0.8.dp.toPx())
+                        if (showI2cTrack) {
+                            val decoderH = plotHeight * (i2cWeight / totalWeight)
+                            if (captureBuffer.i2cBubbles.isNotEmpty()) {
+                                drawI2cDecoderTrack(captureBuffer.i2cBubbles, ::usToX, curY, decoderH, w, textMeasurer)
+                            } else {
+                                val midY = curY + decoderH * 0.5f
+                                drawLine(GridLineMajor, Offset(0f, midY), Offset(w, midY), 0.8.dp.toPx())
+                            }
+                            curY += decoderH
+                            drawLine(GridLineMinor, Offset(0f, curY), Offset(w, curY), 0.6.dp.toPx())
                         }
-                        curY += decoderH
-                        drawLine(GridLineMinor, Offset(0f, curY), Offset(w, curY), 0.6.dp.toPx())
 
                         bottomChannels.forEachIndexed { idx, ch ->
                             val rowH = plotHeight * (1f / totalWeight)

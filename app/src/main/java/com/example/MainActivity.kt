@@ -166,18 +166,23 @@ fun MyLogicAnalyzerApp(viewModel: LogicAnalyzerViewModel) {
                         onToggleLiveStream = viewModel::toggleLiveStream,
                         onPacketTap = viewModel::selectPacketAndJump,
                         onCyclePatternBit = viewModel::cyclePatternBit,
-                        onOpenExportSheet = { viewModel.toggleExportSheet(true) }
+                        onOpenExportSheet = { viewModel.toggleExportSheet(true) },
+                        onUpdateI2c = viewModel::updateI2cConfig,
+                        onUpdateUart = viewModel::updateUartConfig,
+                        onUpdateSpi = viewModel::updateSpiConfig
                     )
 
                     AppTab.TRIGGER -> TriggerConfigScreen(
                         uiState = uiState,
                         onSelectMode = viewModel::updateTriggerMode,
                         onSelectCaptureMode = viewModel::updateCaptureMode,
+                        onSelectTotalSamples = viewModel::updateTotalSamples,
                         onSelectEdgeChannel = viewModel::updateEdgeChannel,
                         onSelectEdgeType = viewModel::updateEdgeType,
                         onPreTriggerChange = viewModel::updatePreTriggerPercent,
                         onToggleInvert = viewModel::toggleTriggerInverted,
                         onCyclePatternBit = viewModel::cyclePatternBit,
+                        onClearPatternBits = viewModel::clearPatternBits,
                         onLoopCountChange = viewModel::updateLoopCount,
                         onArmAndCapture = {
                             viewModel.selectTab(AppTab.WAVEFORM)
@@ -190,6 +195,7 @@ fun MyLogicAnalyzerApp(viewModel: LogicAnalyzerViewModel) {
                         logEntries = logEntries,
                         onScanUsb = { viewModel.scanUsbHardware(silentIfNone = false) },
                         onToggleChannel = viewModel::toggleChannelEnabled,
+                        onRenameChannel = viewModel::renameChannel,
                         onSelectI2cClock = viewModel::updateI2cClock,
                         onSelectUartBaud = viewModel::updateUartBaud,
                         onExport = viewModel::exportCapture,

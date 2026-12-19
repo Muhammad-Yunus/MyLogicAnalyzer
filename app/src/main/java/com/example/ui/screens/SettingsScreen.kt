@@ -1,5 +1,6 @@
 package com.example.ui.screens
 
+import android.widget.Toast
 import androidx.compose.foundation.BorderStroke as ComposeBorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -7,6 +8,8 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -19,21 +22,29 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
-import android.widget.Toast
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Download
+import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Save
 import androidx.compose.material.icons.rounded.Usb
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -48,10 +59,12 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.R
+import com.example.data.DiagnosticLogger
 import com.example.data.ExportFormat
 import com.example.data.LogEntry
 import com.example.data.LogLevel
 import com.example.data.LogicAnalyzerUiState
+import com.example.data.LogicChannelMeta
 import com.example.ui.theme.AutoGreen
 import com.example.ui.theme.BackgroundCharcoal
 import com.example.ui.theme.BorderStroke
@@ -71,16 +84,20 @@ import com.example.ui.theme.TextMuted
 import com.example.ui.theme.TextPrimary
 import com.example.ui.theme.TextSecondary
 
+private val LABEL_PRESETS = listOf("SCL", "SDA", "TX", "RX", "SCK", "MOSI", "MISO", "CS", "CLK", "DATA", "RST", "INT")
+
 /**
- * Hardware diagnostics, USB OTG scanner, channel settings, streaming exports,
- * and a live bounded Diagnostic Log Console for debugging real RP2350 USB traffic.
+ * Hardware diagnostics, USB OTG scanner, dynamic 8/16/24-channel probe manager with rename labels,
+ * protocol speeds, streaming exports, and live Diagnostic Log Console.
  */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun SettingsScreen(
     uiState: LogicAnalyzerUiState,
     logEntries: List<LogEntry>,
     onScanUsb: () -> Unit,
     onToggleChannel: (Int) -> Unit,
+    onRenameChannel: (Int, String) -> Unit,
     onSelectI2cClock: (Int) -> Unit,
     onSelectUartBaud: (Int) -> Unit,
     onExport: (ExportFormat) -> Unit,
@@ -92,6 +109,11 @@ fun SettingsScreen(
     val info = uiState.deviceInfo
     val context = LocalContext.current
     val clipboard = LocalClipboardManager.current
+    val modeChannels = uiState.activeModeChannels
+    val enabledCount = modeChannels.count { it.enabled }
+
+    var editingChannel by remember { mutableStateOf<LogicChannelMeta?>(null) }
+
     val filteredLogs = if (uiState.logFilterLevel == null) {
         logEntries
     } else {
@@ -159,7 +181,7 @@ fun SettingsScreen(
                 if (info != null) {
                     SpecRow("Firmware", info.firmwareVersion)
                     SpecRow("USB ID", info.usbVidPid)
-                    SpecRow("Channels", "${info.channelCount} digital (GP0–GP23)")
+                    SpecRow("Channels", "${uiState.triggerConfig.captureMode.channelCount} CH active (${info.channelCount} max)")
                     SpecRow("Max Rate", "${info.maxFrequencyHz / 1_000_000} MS/s (${info.blastFrequencyHz / 1_000_000} MS/s Blast)")
                 } else {
                     SpecRow("Protocol", "gusmanb/logicanalyzer CDC ACM")
@@ -169,7 +191,7 @@ fun SettingsScreen(
             }
         }
 
-        // Active Channels Card
+        // Dynamic Probe Channels Card (8 / 16 / 24 CH matching CaptureMode, with Rename Label!)
         Surface(
             shape = RoundedCornerShape(16.dp),
             color = SurfaceSlate,
@@ -177,33 +199,78 @@ fun SettingsScreen(
             modifier = Modifier.fillMaxWidth()
         ) {
             Column(modifier = Modifier.padding(16.dp)) {
-                Text("Active Channels", color = TextPrimary, fontFamily = InterFontFamily, fontWeight = FontWeight.SemiBold, fontSize = 15.sp)
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text("Active Probes (${uiState.triggerConfig.captureMode.channelCount} CH Mode)", color = TextPrimary, fontFamily = InterFontFamily, fontWeight = FontWeight.SemiBold, fontSize = 15.sp)
+                        Text("Tap label or pencil to rename • $enabledCount/${modeChannels.size} ON", color = TextSecondary, fontFamily = InterFontFamily, fontSize = 11.5.sp)
+                    }
+                }
                 Spacer(modifier = Modifier.height(8.dp))
-                uiState.captureBuffer.channels.forEachIndexed { idx, ch ->
+                modeChannels.forEachIndexed { idx, ch ->
                     Row(
-                        modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(vertical = 2.dp),
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                            Box(modifier = Modifier.size(10.dp).background(ch.color, CircleShape))
-                            Text(ch.pinLabel, style = MonoStyles.tableValue.copy(color = ch.color))
-                            Text(ch.alias, color = TextSecondary, fontFamily = InterFontFamily, fontSize = 13.sp)
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            modifier = Modifier
+                                .weight(1f)
+                                .heightIn(min = 48.dp)
+                                .clip(RoundedCornerShape(8.dp))
+                                .clickable { editingChannel = ch }
+                                .padding(horizontal = 4.dp)
+                                .testTag("rename_channel_${ch.id}")
+                        ) {
+                            Box(modifier = Modifier.size(10.dp).background(if (ch.enabled) ch.color else TextMuted.copy(alpha = 0.4f), CircleShape))
+                            Text(
+                                text = ch.pinLabel,
+                                style = MonoStyles.tableValue.copy(color = if (ch.enabled) ch.color else TextMuted)
+                            )
+                            Text(
+                                text = ch.alias,
+                                color = if (ch.enabled) TextPrimary else TextMuted,
+                                fontFamily = InterFontFamily,
+                                fontWeight = FontWeight.Medium,
+                                fontSize = 13.sp,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f, fill = false)
+                            )
+                            Icon(
+                                imageVector = Icons.Rounded.Edit,
+                                contentDescription = "Rename ${ch.pinLabel}",
+                                tint = TextMuted,
+                                modifier = Modifier.size(15.dp)
+                            )
                         }
                         Switch(
                             checked = ch.enabled,
                             onCheckedChange = { onToggleChannel(ch.id) },
-                            colors = SwitchDefaults.colors(checkedThumbColor = Color.White, checkedTrackColor = ch.color.copy(alpha = 0.85f), uncheckedThumbColor = TextSecondary, uncheckedTrackColor = SurfaceSlateElevated)
+                            colors = SwitchDefaults.colors(
+                                checkedThumbColor = Color.White,
+                                checkedTrackColor = ch.color.copy(alpha = 0.85f),
+                                uncheckedThumbColor = TextSecondary,
+                                uncheckedTrackColor = SurfaceSlateElevated
+                            ),
+                            modifier = Modifier.testTag("toggle_channel_${ch.id}")
                         )
                     }
-                    if (idx < uiState.captureBuffer.channels.lastIndex) {
+                    if (idx < modeChannels.lastIndex) {
                         HorizontalDivider(thickness = 0.5.dp, color = BorderSubtle)
                     }
                 }
             }
         }
 
-        // Protocol Timing Card
+        // Protocol Timing Card (quick speed shortcuts synced with Decoder tab)
         Surface(
             shape = RoundedCornerShape(16.dp),
             color = SurfaceSlate,
@@ -212,6 +279,7 @@ fun SettingsScreen(
         ) {
             Column(modifier = Modifier.padding(16.dp)) {
                 Text("Protocol Analyzer Speeds", color = TextPrimary, fontFamily = InterFontFamily, fontWeight = FontWeight.SemiBold, fontSize = 15.sp)
+                Text("Enable/disable & pin mapping are in the Decoder tab", color = TextMuted, fontSize = 11.5.sp, fontFamily = InterFontFamily)
                 Spacer(modifier = Modifier.height(10.dp))
                 Text("I2C Clock", color = TextSecondary, fontSize = 12.sp, fontFamily = InterFontFamily)
                 Spacer(modifier = Modifier.height(6.dp))
@@ -309,7 +377,7 @@ fun SettingsScreen(
                                 .size(48.dp)
                                 .clip(RoundedCornerShape(10.dp))
                                 .clickable {
-                                    clipboard.setText(AnnotatedString(com.example.data.DiagnosticLogger.exportAsText()))
+                                    clipboard.setText(AnnotatedString(DiagnosticLogger.exportAsText()))
                                     Toast.makeText(context, "Diagnostic log copied", Toast.LENGTH_SHORT).show()
                                 }
                                 .testTag("copy_logs_button"),
@@ -381,6 +449,85 @@ fun SettingsScreen(
                 }
             }
         }
+    }
+
+    // Probe Rename Dialog
+    editingChannel?.let { ch ->
+        var text by remember(ch.id) { mutableStateOf(ch.alias) }
+        AlertDialog(
+            onDismissRequest = { editingChannel = null },
+            containerColor = SurfaceSlate,
+            titleContentColor = TextPrimary,
+            textContentColor = TextSecondary,
+            title = {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Box(modifier = Modifier.size(12.dp).background(ch.color, CircleShape))
+                    Text("Rename ${ch.pinLabel} (CH${ch.bitIndex})", fontFamily = InterFontFamily, fontWeight = FontWeight.Bold, fontSize = 17.sp)
+                }
+            },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    OutlinedTextField(
+                        value = text,
+                        onValueChange = { if (it.length <= 16) text = it },
+                        label = { Text("Probe label", fontFamily = InterFontFamily) },
+                        singleLine = true,
+                        colors = OutlinedTextFieldDefaults.colors(
+                            focusedBorderColor = ch.color,
+                            unfocusedBorderColor = BorderStroke,
+                            focusedTextColor = TextPrimary,
+                            unfocusedTextColor = TextPrimary,
+                            cursorColor = CoralPrimary,
+                            focusedLabelColor = ch.color,
+                            unfocusedLabelColor = TextMuted
+                        ),
+                        modifier = Modifier.fillMaxWidth().testTag("rename_channel_input")
+                    )
+                    Text("Quick presets", fontSize = 11.5.sp, color = TextMuted, fontFamily = InterFontFamily)
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        LABEL_PRESETS.forEach { preset ->
+                            Box(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(6.dp))
+                                    .background(if (text == preset) ch.color.copy(alpha = 0.22f) else SurfaceSlateElevated)
+                                    .border(1.dp, if (text == preset) ch.color else BorderStroke, RoundedCornerShape(6.dp))
+                                    .clickable { text = preset }
+                                    .padding(horizontal = 10.dp, vertical = 6.dp)
+                            ) {
+                                Text(preset, style = MonoStyles.readoutSmall.copy(color = if (text == preset) ch.color else TextPrimary))
+                            }
+                        }
+                    }
+                }
+            },
+            dismissButton = {
+                Row {
+                    TextButton(onClick = {
+                        onRenameChannel(ch.id, "CH${ch.bitIndex}")
+                        editingChannel = null
+                    }) {
+                        Text("Reset", color = TextMuted, fontFamily = InterFontFamily)
+                    }
+                    TextButton(onClick = { editingChannel = null }) {
+                        Text("Cancel", color = TextSecondary, fontFamily = InterFontFamily)
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        onRenameChannel(ch.id, text)
+                        editingChannel = null
+                    },
+                    modifier = Modifier.testTag("rename_channel_save")
+                ) {
+                    Text("Save", color = CoralPrimary, fontWeight = FontWeight.Bold, fontFamily = InterFontFamily)
+                }
+            }
+        )
     }
 }
 

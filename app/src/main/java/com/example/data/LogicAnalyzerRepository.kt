@@ -33,7 +33,7 @@ class LogicAnalyzerRepository(private val context: Context) {
         triggerConfig: TriggerConfig,
         channels: List<LogicChannelMeta>,
         firmwareMajorVersion: Int,
-        uartBaudRate: Int,
+        protocolConfig: ProtocolConfig,
         onStageChanged: (ConnectionState, String) -> Unit,
         onProgress: (Float) -> Unit
     ): Result<CaptureBuffer> {
@@ -53,7 +53,7 @@ class LogicAnalyzerRepository(private val context: Context) {
                 packedSamples = rawResult.packedSamples,
                 sampleRateHz = rawResult.sampleRateHz,
                 channels = rawResult.channels,
-                uartBaudRate = uartBaudRate
+                protocolConfig = protocolConfig
             )
             val durationUs = if (rawResult.sampleRateHz > 0L) {
                 (rawResult.packedSamples.size.toFloat() / rawResult.sampleRateHz.toFloat()) * 1_000_000f
@@ -81,16 +81,16 @@ class LogicAnalyzerRepository(private val context: Context) {
 
     /**
      * Re-runs real protocol decoders on the existing in-memory hardware buffer
-     * when the user toggles channels or adjusts UART baud rate.
+     * when the user toggles protocols, reassigns pins, renames probes, or adjusts baud rate.
      */
-    suspend fun redecodeBuffer(buffer: CaptureBuffer, uartBaudRate: Int): CaptureBuffer =
+    suspend fun redecodeBuffer(buffer: CaptureBuffer, protocolConfig: ProtocolConfig): CaptureBuffer =
         withContext(Dispatchers.Default) {
             if (buffer.isEmpty) return@withContext buffer
             val decoded = ProtocolDecoderEngine.decodeAll(
                 packedSamples = buffer.packedSamples,
                 sampleRateHz = buffer.sampleRateHz,
                 channels = buffer.channels,
-                uartBaudRate = uartBaudRate
+                protocolConfig = protocolConfig
             )
             CaptureBuffer(
                 sampleRateHz = buffer.sampleRateHz,
@@ -170,7 +170,8 @@ class LogicAnalyzerRepository(private val context: Context) {
             w.write("\"Channels\":[")
             buffer.channels.forEachIndexed { idx, ch ->
                 if (idx > 0) w.write(",")
-                w.write("{\"ChannelNumber\":${ch.id},\"ChannelName\":\"${ch.pinLabel} (${ch.alias})\",\"Enabled\":${ch.enabled}}")
+                val safeName = "${ch.pinLabel} (${ch.alias})".replace("\\", "\\\\").replace("\"", "\\\"")
+                w.write("{\"ChannelNumber\":${ch.id},\"ChannelName\":\"$safeName\",\"Enabled\":${ch.enabled}}")
             }
             w.write("],\"Samples\":[")
             val samples = buffer.packedSamples
@@ -233,7 +234,10 @@ class LogicAnalyzerRepository(private val context: Context) {
         val usPerSample = if (buffer.sampleRateHz > 0L) 1_000_000.0 / buffer.sampleRateHz.toDouble() else 0.0
         BufferedWriter(OutputStreamWriter(FileOutputStream(file), Charsets.UTF_8), 32 * 1024).use { w ->
             w.write("time_us")
-            buffer.channels.forEach { w.write(",${it.pinLabel}_${it.alias}") }
+            buffer.channels.forEach {
+                val safeAlias = it.alias.replace(",", "_").replace("\n", "")
+                w.write(",${it.pinLabel}_$safeAlias")
+            }
             w.newLine()
             val samples = buffer.packedSamples
             val masks = IntArray(buffer.channels.size) { idx -> 1 shl buffer.channels[idx].bitIndex }

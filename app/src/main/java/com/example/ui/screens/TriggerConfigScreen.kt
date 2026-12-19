@@ -7,13 +7,17 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
@@ -37,6 +41,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.R
@@ -47,11 +52,7 @@ import com.example.data.PatternBit
 import com.example.data.TriggerMode
 import com.example.ui.theme.BackgroundCharcoal
 import com.example.ui.theme.BorderStroke
-import com.example.ui.theme.ChannelAmber
-import com.example.ui.theme.ChannelCyan
-import com.example.ui.theme.ChannelGreen
-import com.example.ui.theme.ChannelMagenta
-import com.example.ui.theme.ChannelPurple
+import com.example.ui.theme.BorderSubtle
 import com.example.ui.theme.CoralEnd
 import com.example.ui.theme.CoralPrimary
 import com.example.ui.theme.CoralStart
@@ -64,28 +65,28 @@ import com.example.ui.theme.TextMuted
 import com.example.ui.theme.TextPrimary
 import com.example.ui.theme.TextSecondary
 
+private val SAMPLE_DEPTH_PRESETS = listOf(2_048, 4_096, 8_192, 16_384, 32_767, 65_535, 131_071)
+
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun TriggerConfigScreen(
     uiState: LogicAnalyzerUiState,
     onSelectMode: (TriggerMode) -> Unit,
     onSelectCaptureMode: (CaptureMode) -> Unit,
+    onSelectTotalSamples: (Int) -> Unit,
     onSelectEdgeChannel: (Int) -> Unit,
     onSelectEdgeType: (EdgeType) -> Unit,
     onPreTriggerChange: (Int) -> Unit,
     onToggleInvert: () -> Unit,
     onCyclePatternBit: (Int) -> Unit,
+    onClearPatternBits: () -> Unit,
     onLoopCountChange: (Int) -> Unit,
     onArmAndCapture: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     val trig = uiState.triggerConfig
-    val pinColors = mapOf(
-        2 to ChannelCyan,
-        3 to ChannelAmber,
-        4 to ChannelMagenta,
-        5 to ChannelGreen,
-        6 to ChannelPurple
-    )
+    val modeChannels = uiState.activeModeChannels
+    val availableDepths = SAMPLE_DEPTH_PRESETS.filter { it <= trig.captureMode.maxSamples }
 
     Column(
         modifier = modifier
@@ -99,10 +100,10 @@ fun TriggerConfigScreen(
         Column {
             Text(stringResource(R.string.title_trigger_config), color = TextPrimary, fontFamily = InterFontFamily, fontWeight = FontWeight.Bold, fontSize = 22.sp, letterSpacing = (-0.3).sp)
             Spacer(modifier = Modifier.height(3.dp))
-            Text(stringResource(R.string.subtitle_trigger_config), color = TextSecondary, fontFamily = InterFontFamily, fontSize = 13.sp)
+            Text("Configure width, depth, edge & pattern triggers for ${modeChannels.size} probes", color = TextSecondary, fontFamily = InterFontFamily, fontSize = 13.sp)
         }
 
-        // RP2350 Capture Width Mode Card (8 / 16 / 24 channels)
+        // 1. RP2350 Capture Width Mode & Sample Depth Card
         Surface(
             shape = RoundedCornerShape(16.dp),
             color = SurfaceSlate,
@@ -132,10 +133,44 @@ fun TriggerConfigScreen(
                         }
                     }
                 }
+                Spacer(modifier = Modifier.height(12.dp))
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                    Text("Sample Depth", color = TextSecondary, fontFamily = InterFontFamily, fontSize = 12.5.sp)
+                    Text("${trig.totalSamples} pts", style = MonoStyles.readoutSmall.copy(color = CoralPrimary, fontWeight = FontWeight.SemiBold))
+                }
+                Spacer(modifier = Modifier.height(6.dp))
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    availableDepths.forEach { depth ->
+                        val active = trig.totalSamples == depth ||
+                            (depth == availableDepths.last() && trig.totalSamples > availableDepths.dropLast(1).lastOrNull().let { it ?: 0 })
+                        val label = when {
+                            depth >= 131_000 -> "128k"
+                            depth >= 65_000 -> "64k"
+                            depth >= 32_000 -> "32k"
+                            else -> "${depth / 1024}k"
+                        }
+                        Box(
+                            modifier = Modifier
+                                .heightIn(min = 42.dp)
+                                .clip(RoundedCornerShape(8.dp))
+                                .background(if (active) CoralTintBg else SurfaceSlateElevated)
+                                .border(1.dp, if (active) CoralPrimary else BorderStroke, RoundedCornerShape(8.dp))
+                                .clickable { onSelectTotalSamples(depth) }
+                                .padding(horizontal = 12.dp)
+                                .testTag("sample_depth_$label"),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(label, style = MonoStyles.readoutSmall.copy(color = if (active) CoralPrimary else TextSecondary, fontWeight = FontWeight.SemiBold))
+                        }
+                    }
+                }
             }
         }
 
-        // Trigger Mode Card
+        // 2. Trigger Mode Card
         Surface(
             shape = RoundedCornerShape(16.dp),
             color = SurfaceSlate,
@@ -166,31 +201,42 @@ fun TriggerConfigScreen(
             }
         }
 
-        // Edge Channel & Polarity
+        // 3. Dynamic Edge Trigger Channel & Polarity Card (shows ALL 8/16/24 active mode channels!)
         Surface(
             shape = RoundedCornerShape(16.dp),
             color = SurfaceSlate,
-            border = ComposeBorderStroke(1.dp, BorderStroke),
+            border = ComposeBorderStroke(1.dp, if (trig.mode == TriggerMode.EDGE) CoralPrimary.copy(alpha = 0.65f) else BorderStroke),
             modifier = Modifier.fillMaxWidth()
         ) {
             Column(modifier = Modifier.padding(16.dp)) {
-                Text("Channel & Edge Polarity", color = TextPrimary, fontFamily = InterFontFamily, fontWeight = FontWeight.SemiBold, fontSize = 15.sp)
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                    Text("Edge Channel & Polarity", color = TextPrimary, fontFamily = InterFontFamily, fontWeight = FontWeight.SemiBold, fontSize = 15.sp)
+                    if (trig.mode == TriggerMode.EDGE) {
+                        Text("ACTIVE", style = MonoStyles.readoutSmall.copy(color = CoralPrimary, fontSize = 10.sp, fontWeight = FontWeight.Bold))
+                    }
+                }
                 Spacer(modifier = Modifier.height(10.dp))
-                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    listOf(2, 3, 4, 5, 6).forEach { pin ->
-                        val color = pinColors[pin] ?: ChannelCyan
-                        val active = trig.edgeChannelId == pin
-                        Box(
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(7.dp),
+                    verticalArrangement = Arrangement.spacedBy(7.dp)
+                ) {
+                    modeChannels.forEach { ch ->
+                        val active = trig.edgeChannelId == ch.id
+                        Column(
                             modifier = Modifier
-                                .weight(1f)
-                                .height(48.dp)
+                                .widthIn(min = 66.dp)
+                                .heightIn(min = 48.dp)
                                 .clip(RoundedCornerShape(8.dp))
-                                .background(if (active) color.copy(alpha = 0.22f) else SurfaceSlateElevated)
-                                .border(1.dp, if (active) color else BorderStroke, RoundedCornerShape(8.dp))
-                                .clickable { onSelectEdgeChannel(pin) },
-                            contentAlignment = Alignment.Center
+                                .background(if (active) ch.color.copy(alpha = 0.22f) else SurfaceSlateElevated)
+                                .border(1.dp, if (active) ch.color else BorderStroke, RoundedCornerShape(8.dp))
+                                .clickable { onSelectEdgeChannel(ch.id) }
+                                .padding(horizontal = 8.dp, vertical = 5.dp)
+                                .testTag("edge_channel_${ch.id}"),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.Center
                         ) {
-                            Text("GP$pin", style = MonoStyles.readout.copy(color = if (active) color else TextSecondary, fontWeight = FontWeight.SemiBold))
+                            Text(ch.pinLabel, style = MonoStyles.readoutSmall.copy(color = if (active) ch.color else TextPrimary, fontWeight = FontWeight.SemiBold))
+                            Text(ch.alias, fontSize = 9.sp, color = if (active) TextPrimary else TextMuted, fontFamily = InterFontFamily, maxLines = 1, overflow = TextOverflow.Ellipsis)
                         }
                     }
                 }
@@ -215,41 +261,66 @@ fun TriggerConfigScreen(
             }
         }
 
-        // Pattern Mask Card
+        // 4. Dynamic Pattern Mask Card (ALL 8/16/24 active mode channels + Clear button!)
+        val activeBitCount = trig.patternBits.count { (id, bit) ->
+            bit != PatternBit.DONT_CARE && modeChannels.any { it.id == id }
+        }
         Surface(
             shape = RoundedCornerShape(16.dp),
             color = SurfaceSlate,
-            border = ComposeBorderStroke(1.dp, BorderStroke),
+            border = ComposeBorderStroke(1.dp, if (trig.mode != TriggerMode.EDGE) CoralPrimary.copy(alpha = 0.65f) else BorderStroke),
             modifier = Modifier.fillMaxWidth()
         ) {
             Column(modifier = Modifier.padding(16.dp)) {
                 Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                    Text("Pattern Mask (0 / 1 / X)", color = TextPrimary, fontFamily = InterFontFamily, fontWeight = FontWeight.SemiBold, fontSize = 15.sp)
-                    Text("Tap to cycle", color = TextMuted, fontFamily = InterFontFamily, fontSize = 11.5.sp)
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text("Pattern Mask (0 / 1 / X)", color = TextPrimary, fontFamily = InterFontFamily, fontWeight = FontWeight.SemiBold, fontSize = 15.sp)
+                        Text("$activeBitCount active bit(s) • Tap probe to cycle", color = TextMuted, fontFamily = InterFontFamily, fontSize = 11.5.sp)
+                    }
+                    Box(
+                        modifier = Modifier
+                            .heightIn(min = 40.dp)
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(SurfaceSlateElevated)
+                            .border(1.dp, BorderSubtle, RoundedCornerShape(8.dp))
+                            .clickable(onClick = onClearPatternBits)
+                            .padding(horizontal = 10.dp)
+                            .testTag("clear_pattern_button"),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text("Clear (X)", style = MonoStyles.readoutSmall.copy(color = TextSecondary, fontSize = 10.5.sp))
+                    }
                 }
                 Spacer(modifier = Modifier.height(10.dp))
-                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    listOf(2, 3, 4, 5).forEach { pin ->
-                        val color = pinColors[pin] ?: ChannelCyan
-                        val bit = trig.patternBits[pin] ?: PatternBit.DONT_CARE
-                        Box(
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(7.dp),
+                    verticalArrangement = Arrangement.spacedBy(7.dp)
+                ) {
+                    modeChannels.forEach { ch ->
+                        val bit = trig.patternBits[ch.id] ?: PatternBit.DONT_CARE
+                        val isSet = bit != PatternBit.DONT_CARE
+                        Column(
                             modifier = Modifier
-                                .weight(1f)
-                                .height(48.dp)
+                                .widthIn(min = 70.dp)
+                                .heightIn(min = 48.dp)
                                 .clip(RoundedCornerShape(8.dp))
-                                .background(color.copy(alpha = 0.16f))
-                                .border(1.dp, color.copy(alpha = 0.72f), RoundedCornerShape(8.dp))
-                                .clickable { onCyclePatternBit(pin) },
-                            contentAlignment = Alignment.Center
+                                .background(if (isSet) ch.color.copy(alpha = 0.22f) else ch.color.copy(alpha = 0.08f))
+                                .border(1.dp, if (isSet) ch.color else ch.color.copy(alpha = 0.42f), RoundedCornerShape(8.dp))
+                                .clickable { onCyclePatternBit(ch.id) }
+                                .padding(horizontal = 8.dp, vertical = 5.dp)
+                                .testTag("trig_pattern_${ch.id}"),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.Center
                         ) {
-                            Text("GP$pin: ${bit.symbol}", style = MonoStyles.readout.copy(color = color, fontWeight = FontWeight.SemiBold))
+                            Text("${ch.pinLabel}: ${bit.symbol}", style = MonoStyles.readoutSmall.copy(color = ch.color, fontWeight = FontWeight.SemiBold))
+                            Text(ch.alias, fontSize = 9.sp, color = TextMuted, fontFamily = InterFontFamily, maxLines = 1, overflow = TextOverflow.Ellipsis)
                         }
                     }
                 }
             }
         }
 
-        // Buffer Split & Options
+        // 5. Buffer Split & Options
         Surface(
             shape = RoundedCornerShape(16.dp),
             color = SurfaceSlate,

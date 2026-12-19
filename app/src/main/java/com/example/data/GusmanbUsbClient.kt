@@ -692,13 +692,24 @@ class GusmanbUsbClient(private val context: Context) {
             writeShortLE(out, 0)              // +4..5 triggerValue
         } else {
             // Pattern trigger: derive base logical channel, contiguous count, and target bitmask
-            val sortedPins = triggerConfig.patternBits.keys.sorted()
-            val baseGpio = sortedPins.firstOrNull() ?: 2
+            // strictly from pins explicitly set to HIGH or LOW (ignore DONT_CARE entries).
+            val activePins = triggerConfig.patternBits
+                .filterValues { it != PatternBit.DONT_CARE }
+                .keys
+                .sorted()
+            val baseGpio = activePins.firstOrNull() ?: triggerConfig.edgeChannelId
             val baseChannel = gpioToFirmwareChannel(baseGpio)
-            val count = ((sortedPins.lastOrNull() ?: baseGpio) - baseGpio + 1).coerceIn(1, 16)
+            val count = if (activePins.isEmpty()) {
+                1
+            } else {
+                val maxCh = gpioToFirmwareChannel(activePins.last())
+                (maxCh - baseChannel + 1).coerceIn(1, 16)
+            }
             var value = 0
             for (i in 0 until count) {
-                if (triggerConfig.patternBits[baseGpio + i] == PatternBit.HIGH) {
+                val targetCh = baseChannel + i
+                val gpio = CaptureBuffer.PICO2_PIN_MAP.getOrNull(targetCh) ?: continue
+                if (triggerConfig.patternBits[gpio] == PatternBit.HIGH) {
                     value = value or (1 shl i)
                 }
             }

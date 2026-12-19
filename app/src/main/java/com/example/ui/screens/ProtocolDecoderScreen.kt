@@ -12,25 +12,40 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.KeyboardArrowDown
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
+import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -51,6 +66,7 @@ import androidx.compose.ui.unit.sp
 import com.example.R
 import com.example.data.DecodedPacket
 import com.example.data.LogicAnalyzerUiState
+import com.example.data.LogicChannelMeta
 import com.example.data.PatternBit
 import com.example.ui.theme.BackgroundCharcoal
 import com.example.ui.theme.BorderStroke
@@ -59,31 +75,29 @@ import com.example.ui.theme.ChannelAmber
 import com.example.ui.theme.ChannelCyan
 import com.example.ui.theme.ChannelGreen
 import com.example.ui.theme.ChannelMagenta
+import com.example.ui.theme.ChannelPurple
 import com.example.ui.theme.CoralEnd
 import com.example.ui.theme.CoralGlowOuter
 import com.example.ui.theme.CoralPrimary
 import com.example.ui.theme.CoralStart
 import com.example.ui.theme.InterFontFamily
 import com.example.ui.theme.MonoStyles
-import com.example.ui.theme.PillAmberBg
-import com.example.ui.theme.PillAmberBorder
-import com.example.ui.theme.PillCyanBg
-import com.example.ui.theme.PillCyanBorder
-import com.example.ui.theme.PillGreenBg
-import com.example.ui.theme.PillGreenBorder
-import com.example.ui.theme.PillMagentaBg
-import com.example.ui.theme.PillMagentaBorder
 import com.example.ui.theme.SurfacePacketSelected
 import com.example.ui.theme.SurfaceSlate
+import com.example.ui.theme.SurfaceSlateElevated
 import com.example.ui.theme.TextMuted
 import com.example.ui.theme.TextPrimary
 import com.example.ui.theme.TextSecondary
 import java.util.Locale
 
+private val UART_BAUDS = listOf(9600, 19200, 38400, 57600, 115200, 230400, 460800, 921600)
+private val I2C_CLOCKS = listOf(100, 400, 1000)
+
 /**
- * Screen 2: Protocol Decoder & Trigger Config
- * Displays strictly REAL decoded I2C, UART, and SPI output from [ProtocolDecoderEngine].
+ * Screen 2: Configurable Protocol Decoder & Pattern Trigger
+ * Lets users toggle each protocol ON/OFF and assign ANY probe from the active 8/16/24 CH list.
  */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun ProtocolDecoderScreen(
     uiState: LogicAnalyzerUiState,
@@ -91,10 +105,18 @@ fun ProtocolDecoderScreen(
     onPacketTap: (DecodedPacket) -> Unit,
     onCyclePatternBit: (Int) -> Unit,
     onOpenExportSheet: () -> Unit,
+    onUpdateI2c: (enabled: Boolean, sclId: Int, sdaId: Int, clockKhz: Int) -> Unit,
+    onUpdateUart: (enabled: Boolean, rxId: Int, baudRate: Int) -> Unit,
+    onUpdateSpi: (enabled: Boolean, sckId: Int, mosiId: Int, misoId: Int?, csId: Int?) -> Unit,
     modifier: Modifier = Modifier
 ) {
     val buffer = uiState.captureBuffer
     val patternBits = uiState.triggerConfig.patternBits
+    val modeChannels = uiState.activeModeChannels
+    val proto = uiState.protocolConfig
+    val i2c = proto.i2c
+    val uart = proto.uart
+    val spi = proto.spi
 
     Column(
         modifier = modifier
@@ -122,10 +144,12 @@ fun ProtocolDecoderScreen(
                 )
                 Spacer(modifier = Modifier.height(3.dp))
                 Text(
-                    text = stringResource(R.string.subtitle_protocol_decoder),
+                    text = proto.summarySubtitle(),
                     color = TextSecondary,
                     fontFamily = InterFontFamily,
-                    fontSize = 13.sp
+                    fontSize = 12.5.sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
                 )
             }
             LiveSignalButton(
@@ -144,82 +168,298 @@ fun ProtocolDecoderScreen(
                 .padding(horizontal = 16.dp, vertical = 14.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
-            // I2C Bus Card
+            // 1. I2C Bus Card (Toggle + Pin Mapping + Clock Picker)
             Surface(
                 shape = RoundedCornerShape(16.dp),
                 color = SurfaceSlate,
-                border = ComposeBorderStroke(1.dp, BorderStroke),
+                border = ComposeBorderStroke(1.dp, if (i2c.enabled) BorderStroke else BorderSubtle),
                 modifier = Modifier.fillMaxWidth()
             ) {
-                Column(modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 14.dp)) {
+                Column(modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp)) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Text("I2C Bus (GP2/GP3)", color = TextPrimary, fontFamily = InterFontFamily, fontWeight = FontWeight.SemiBold, fontSize = 15.5.sp)
-                        Text("${uiState.i2cClockKhz} kHz", style = MonoStyles.tableValue.copy(color = TextPrimary, fontWeight = FontWeight.SemiBold))
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text("I2C Decoder", color = if (i2c.enabled) TextPrimary else TextMuted, fontFamily = InterFontFamily, fontWeight = FontWeight.SemiBold, fontSize = 15.5.sp)
+                            Text(
+                                text = if (i2c.enabled) "7-bit Hex • ${buffer.decodedPackets.size} event(s)" else "Disabled",
+                                color = TextSecondary,
+                                fontFamily = InterFontFamily,
+                                fontSize = 12.sp
+                            )
+                        }
+                        Switch(
+                            checked = i2c.enabled,
+                            onCheckedChange = { onUpdateI2c(it, i2c.sclChannelId, i2c.sdaChannelId, i2c.clockKhz) },
+                            colors = SwitchDefaults.colors(
+                                checkedThumbColor = Color.White,
+                                checkedTrackColor = ChannelCyan.copy(alpha = 0.85f),
+                                uncheckedThumbColor = TextSecondary,
+                                uncheckedTrackColor = SurfaceSlateElevated
+                            ),
+                            modifier = Modifier.testTag("toggle_i2c_decoder")
+                        )
                     }
-                    Spacer(modifier = Modifier.height(4.dp))
-                    Text(
-                        text = "Address: 7-bit Hex • ${buffer.decodedPackets.size} decoded event(s)",
-                        color = TextSecondary,
-                        fontFamily = InterFontFamily,
-                        fontSize = 12.5.sp
-                    )
-                    Spacer(modifier = Modifier.height(10.dp))
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        PinMappingChip("SCL: GP2", PillCyanBg, PillCyanBorder, ChannelCyan)
-                        PinMappingChip("SDA: GP3", PillAmberBg, PillAmberBorder, ChannelAmber)
+
+                    if (i2c.enabled) {
+                        Spacer(modifier = Modifier.height(10.dp))
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            ProbeAssignChip(
+                                roleLabel = "SCL",
+                                selectedId = i2c.sclChannelId,
+                                channels = modeChannels,
+                                accent = ChannelCyan,
+                                allowNone = false,
+                                testTag = "i2c_scl_picker",
+                                onSelect = { id -> if (id != null) onUpdateI2c(true, id, i2c.sdaChannelId, i2c.clockKhz) }
+                            )
+                            ProbeAssignChip(
+                                roleLabel = "SDA",
+                                selectedId = i2c.sdaChannelId,
+                                channels = modeChannels,
+                                accent = ChannelAmber,
+                                allowNone = false,
+                                testTag = "i2c_sda_picker",
+                                onSelect = { id -> if (id != null) onUpdateI2c(true, i2c.sclChannelId, id, i2c.clockKhz) }
+                            )
+                            ValueSelectChip(
+                                label = if (i2c.clockKhz == 1000) "1 MHz" else "${i2c.clockKhz} kHz",
+                                options = I2C_CLOCKS,
+                                formatOption = { if (it == 1000) "1 MHz" else "$it kHz" },
+                                selected = i2c.clockKhz,
+                                onSelect = { onUpdateI2c(true, i2c.sclChannelId, i2c.sdaChannelId, it) }
+                            )
+                        }
+                        if (i2c.sclChannelId == i2c.sdaChannelId) {
+                            Spacer(modifier = Modifier.height(6.dp))
+                            Text("Warning: SCL and SDA are assigned to the same probe.", color = ChannelAmber, fontSize = 11.5.sp, fontFamily = InterFontFamily)
+                        }
                     }
                 }
             }
 
-            // Real Decoded Packet Rows (or honest empty card)
-            if (buffer.decodedPackets.isEmpty()) {
-                Surface(
-                    shape = RoundedCornerShape(14.dp),
-                    color = SurfaceSlate,
-                    border = ComposeBorderStroke(1.dp, BorderStroke),
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Column(
-                        modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 18.dp),
-                        horizontalAlignment = Alignment.CenterHorizontally
+            // Real I2C Decoded Packet Rows (only when I2C is enabled)
+            if (i2c.enabled) {
+                if (buffer.decodedPackets.isEmpty()) {
+                    Surface(
+                        shape = RoundedCornerShape(14.dp),
+                        color = SurfaceSlate,
+                        border = ComposeBorderStroke(1.dp, BorderStroke),
+                        modifier = Modifier.fillMaxWidth()
                     ) {
-                        Text(
-                            text = if (buffer.isEmpty) "No capture buffer yet" else "No I2C transactions detected",
-                            color = TextPrimary,
-                            fontFamily = InterFontFamily,
-                            fontWeight = FontWeight.SemiBold,
-                            fontSize = 13.5.sp
+                        Column(
+                            modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 16.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally
+                        ) {
+                            Text(
+                                text = if (buffer.isEmpty) "No capture buffer yet" else "No I2C transactions detected",
+                                color = TextPrimary,
+                                fontFamily = InterFontFamily,
+                                fontWeight = FontWeight.SemiBold,
+                                fontSize = 13.5.sp
+                            )
+                            Spacer(modifier = Modifier.height(4.dp))
+                            Text(
+                                text = if (buffer.isEmpty) {
+                                    "Connect Pico 2 via USB OTG and tap RUN CAPTURE."
+                                } else {
+                                    "Check SCL (GP${i2c.sclChannelId}) / SDA (GP${i2c.sdaChannelId}) wiring and sample rate."
+                                },
+                                color = TextSecondary,
+                                fontFamily = InterFontFamily,
+                                fontSize = 12.sp
+                            )
+                        }
+                    }
+                } else {
+                    Column(verticalArrangement = Arrangement.spacedBy(9.dp)) {
+                        buffer.decodedPackets.forEach { packet ->
+                            DecodedPacketCard(
+                                packet = packet,
+                                isSelected = packet.id == uiState.selectedPacketId,
+                                onClick = { onPacketTap(packet) }
+                            )
+                        }
+                    }
+                }
+            }
+
+            // 2. UART Bus Card (Toggle + RX Pin Picker + Baud Picker)
+            Surface(
+                shape = RoundedCornerShape(16.dp),
+                color = SurfaceSlate,
+                border = ComposeBorderStroke(1.dp, if (uart.enabled) BorderStroke else BorderSubtle),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text("UART Decoder (8N1)", color = if (uart.enabled) TextPrimary else TextMuted, fontFamily = InterFontFamily, fontWeight = FontWeight.SemiBold, fontSize = 15.sp)
+                            Text(if (uart.enabled) "${uart.baudRate} bps on GP${uart.rxChannelId}" else "Disabled", color = TextSecondary, fontFamily = InterFontFamily, fontSize = 12.sp)
+                        }
+                        Switch(
+                            checked = uart.enabled,
+                            onCheckedChange = { onUpdateUart(it, uart.rxChannelId, uart.baudRate) },
+                            colors = SwitchDefaults.colors(
+                                checkedThumbColor = Color.White,
+                                checkedTrackColor = ChannelMagenta.copy(alpha = 0.85f),
+                                uncheckedThumbColor = TextSecondary,
+                                uncheckedTrackColor = SurfaceSlateElevated
+                            ),
+                            modifier = Modifier.testTag("toggle_uart_decoder")
                         )
-                        Spacer(modifier = Modifier.height(4.dp))
+                    }
+                    if (uart.enabled) {
+                        Spacer(modifier = Modifier.height(10.dp))
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            ProbeAssignChip(
+                                roleLabel = "RX",
+                                selectedId = uart.rxChannelId,
+                                channels = modeChannels,
+                                accent = ChannelMagenta,
+                                allowNone = false,
+                                testTag = "uart_rx_picker",
+                                onSelect = { id -> if (id != null) onUpdateUart(true, id, uart.baudRate) }
+                            )
+                            ValueSelectChip(
+                                label = "${uart.baudRate} bps",
+                                options = UART_BAUDS,
+                                formatOption = { "$it bps" },
+                                selected = uart.baudRate,
+                                onSelect = { onUpdateUart(true, uart.rxChannelId, it) }
+                            )
+                        }
+                        Spacer(modifier = Modifier.height(8.dp))
+                        val uartData = buffer.uartPreview
                         Text(
-                            text = if (buffer.isEmpty) {
-                                "Connect Pico 2 via USB OTG and tap RUN CAPTURE."
+                            text = if (uartData != null) {
+                                "ASCII: \"${uartData.asciiText}\" ${uartData.hexPreview} (${uartData.byteCount} B)"
                             } else {
-                                "Verify SCL (GP2) and SDA (GP3) probes and sample rate."
+                                "No valid 8N1 UART frames decoded on GP${uart.rxChannelId}"
                             },
-                            color = TextSecondary,
-                            fontFamily = InterFontFamily,
-                            fontSize = 12.sp
-                        )
-                    }
-                }
-            } else {
-                Column(verticalArrangement = Arrangement.spacedBy(9.dp)) {
-                    buffer.decodedPackets.forEach { packet ->
-                        DecodedPacketCard(
-                            packet = packet,
-                            isSelected = packet.id == uiState.selectedPacketId,
-                            onClick = { onPacketTap(packet) }
+                            style = MonoStyles.tableValue.copy(fontSize = 12.sp, color = TextSecondary),
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis
                         )
                     }
                 }
             }
 
-            // UART Bus Card (real decoded bytes only)
+            // 3. SPI Bus Card (Toggle + SCK / MOSI / optional MISO / optional CS Pin Pickers)
+            Surface(
+                shape = RoundedCornerShape(16.dp),
+                color = SurfaceSlate,
+                border = ComposeBorderStroke(1.dp, if (spi.enabled) BorderStroke else BorderSubtle),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text("SPI Decoder (Mode 0 MSB)", color = if (spi.enabled) TextPrimary else TextMuted, fontFamily = InterFontFamily, fontWeight = FontWeight.SemiBold, fontSize = 15.sp)
+                            Text(if (spi.enabled) "SCK GP${spi.sckChannelId} • MOSI GP${spi.mosiChannelId}" else "Disabled", color = TextSecondary, fontFamily = InterFontFamily, fontSize = 12.sp)
+                        }
+                        Switch(
+                            checked = spi.enabled,
+                            onCheckedChange = { onUpdateSpi(it, spi.sckChannelId, spi.mosiChannelId, spi.misoChannelId, spi.csChannelId) },
+                            colors = SwitchDefaults.colors(
+                                checkedThumbColor = Color.White,
+                                checkedTrackColor = ChannelGreen.copy(alpha = 0.85f),
+                                uncheckedThumbColor = TextSecondary,
+                                uncheckedTrackColor = SurfaceSlateElevated
+                            ),
+                            modifier = Modifier.testTag("toggle_spi_decoder")
+                        )
+                    }
+                    if (spi.enabled) {
+                        Spacer(modifier = Modifier.height(10.dp))
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            ProbeAssignChip(
+                                roleLabel = "SCK",
+                                selectedId = spi.sckChannelId,
+                                channels = modeChannels,
+                                accent = ChannelGreen,
+                                allowNone = false,
+                                testTag = "spi_sck_picker",
+                                onSelect = { id -> if (id != null) onUpdateSpi(true, id, spi.mosiChannelId, spi.misoChannelId, spi.csChannelId) }
+                            )
+                            ProbeAssignChip(
+                                roleLabel = "MOSI",
+                                selectedId = spi.mosiChannelId,
+                                channels = modeChannels,
+                                accent = ChannelPurple,
+                                allowNone = false,
+                                testTag = "spi_mosi_picker",
+                                onSelect = { id -> if (id != null) onUpdateSpi(true, spi.sckChannelId, id, spi.misoChannelId, spi.csChannelId) }
+                            )
+                            ProbeAssignChip(
+                                roleLabel = "MISO",
+                                selectedId = spi.misoChannelId,
+                                channels = modeChannels,
+                                accent = ChannelCyan,
+                                allowNone = true,
+                                testTag = "spi_miso_picker",
+                                onSelect = { id -> onUpdateSpi(true, spi.sckChannelId, spi.mosiChannelId, id, spi.csChannelId) }
+                            )
+                            ProbeAssignChip(
+                                roleLabel = "CS",
+                                selectedId = spi.csChannelId,
+                                channels = modeChannels,
+                                accent = ChannelAmber,
+                                allowNone = true,
+                                testTag = "spi_cs_picker",
+                                onSelect = { id -> onUpdateSpi(true, spi.sckChannelId, spi.mosiChannelId, spi.misoChannelId, id) }
+                            )
+                        }
+                        if (spi.sckChannelId == spi.mosiChannelId) {
+                            Spacer(modifier = Modifier.height(6.dp))
+                            Text("Warning: SCK and MOSI are assigned to the same probe.", color = ChannelAmber, fontSize = 11.5.sp, fontFamily = InterFontFamily)
+                        }
+                        Spacer(modifier = Modifier.height(8.dp))
+                        val spiData = buffer.spiPreview
+                        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                            Text(
+                                text = if (spiData != null) {
+                                    "MOSI: ${spiData.hexPreview} (${spiData.byteCount} B)"
+                                } else {
+                                    "No SPI clock edges detected on GP${spi.sckChannelId}"
+                                },
+                                style = MonoStyles.tableValue.copy(fontSize = 12.sp, color = TextSecondary),
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            if (spiData?.misoHexPreview != null) {
+                                Text(
+                                    text = "MISO: ${spiData.misoHexPreview}",
+                                    style = MonoStyles.tableValue.copy(fontSize = 12.sp, color = ChannelCyan),
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
+            // 4. Dynamic Pattern Trigger Quick Bar & Buffer Export Footer Card
             Surface(
                 shape = RoundedCornerShape(16.dp),
                 color = SurfaceSlate,
@@ -232,79 +472,23 @@ fun ProtocolDecoderScreen(
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Text(
-                            text = "UART Bus (GP4)",
-                            color = TextPrimary,
-                            fontFamily = InterFontFamily,
-                            fontWeight = FontWeight.SemiBold,
-                            fontSize = 15.sp
-                        )
-                        Text(
-                            text = "${uiState.uartBaudRate} bps",
-                            style = MonoStyles.tableValue.copy(color = TextPrimary, fontWeight = FontWeight.SemiBold)
-                        )
+                        Text("Pattern Trigger (${modeChannels.size} CH)", color = TextPrimary, fontFamily = InterFontFamily, fontWeight = FontWeight.SemiBold, fontSize = 15.sp)
+                        Text("Tap to cycle", color = TextMuted, fontFamily = InterFontFamily, fontSize = 11.sp)
                     }
-                    Spacer(modifier = Modifier.height(6.dp))
-                    val uart = buffer.uartPreview
-                    Text(
-                        text = if (uart != null) {
-                            "ASCII: \"${uart.asciiText}\" ${uart.hexPreview} (${uart.byteCount} B)"
-                        } else {
-                            "No valid 8N1 UART frames decoded"
-                        },
-                        style = MonoStyles.tableValue.copy(fontSize = 12.sp, color = TextSecondary),
-                        maxLines = 2,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                }
-            }
-
-            // SPI Bus Card (real decoded bytes only)
-            Surface(
-                shape = RoundedCornerShape(16.dp),
-                color = SurfaceSlate,
-                border = ComposeBorderStroke(1.dp, BorderStroke),
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                Column(modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 14.dp)) {
+                    Spacer(modifier = Modifier.height(8.dp))
                     Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        Text("SPI Bus (GP5/GP6)", color = TextPrimary, fontFamily = InterFontFamily, fontWeight = FontWeight.SemiBold, fontSize = 15.sp)
-                        Text("Mode 0 (MSB)", style = MonoStyles.readoutSmall.copy(color = TextSecondary))
-                    }
-                    Spacer(modifier = Modifier.height(6.dp))
-                    val spi = buffer.spiPreview
-                    Text(
-                        text = if (spi != null) {
-                            "MOSI: ${spi.hexPreview} (${spi.byteCount} B)"
-                        } else {
-                            "No SPI clock edges detected"
-                        },
-                        style = MonoStyles.tableValue.copy(fontSize = 12.sp, color = TextSecondary),
-                        maxLines = 2,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                }
-            }
-
-            // Pattern Trigger & Buffer Footer Card
-            Surface(
-                shape = RoundedCornerShape(16.dp),
-                color = SurfaceSlate,
-                border = ComposeBorderStroke(1.dp, BorderStroke),
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                Column(modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 14.dp)) {
-                    Text("Pattern Trigger", color = TextPrimary, fontFamily = InterFontFamily, fontWeight = FontWeight.SemiBold, fontSize = 15.sp)
-                    Spacer(modifier = Modifier.height(10.dp))
-                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        PatternChip("GP2", patternBits[2] ?: PatternBit.DONT_CARE, PillCyanBg, PillCyanBorder, ChannelCyan, Modifier.weight(1f)) { onCyclePatternBit(2) }
-                        PatternChip("GP3", patternBits[3] ?: PatternBit.HIGH, PillAmberBg, PillAmberBorder, ChannelAmber, Modifier.weight(1f)) { onCyclePatternBit(3) }
-                        PatternChip("GP4", patternBits[4] ?: PatternBit.LOW, PillMagentaBg, PillMagentaBorder, ChannelMagenta, Modifier.weight(1f)) { onCyclePatternBit(4) }
-                        PatternChip("GP5", patternBits[5] ?: PatternBit.DONT_CARE, PillGreenBg, PillGreenBorder, ChannelGreen, Modifier.weight(1f)) { onCyclePatternBit(5) }
+                        modeChannels.forEach { ch ->
+                            PatternChip(
+                                channel = ch,
+                                bit = patternBits[ch.id] ?: PatternBit.DONT_CARE,
+                                onClick = { onCyclePatternBit(ch.id) }
+                            )
+                        }
                     }
 
                     Spacer(modifier = Modifier.height(14.dp))
@@ -350,6 +534,149 @@ fun ProtocolDecoderScreen(
                         Text("Export", color = if (buffer.isEmpty) TextMuted else CoralPrimary, fontFamily = InterFontFamily, fontWeight = FontWeight.SemiBold, fontSize = 12.5.sp)
                     }
                 }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ProbeAssignChip(
+    roleLabel: String,
+    selectedId: Int?,
+    channels: List<LogicChannelMeta>,
+    accent: Color,
+    allowNone: Boolean,
+    testTag: String,
+    onSelect: (Int?) -> Unit
+) {
+    var expanded by remember { mutableStateOf(false) }
+    val selectedCh = channels.firstOrNull { it.id == selectedId }
+    val displayText = when {
+        selectedCh != null -> "$roleLabel: ${selectedCh.pinLabel} (${selectedCh.alias})"
+        selectedId != null -> "$roleLabel: GP$selectedId"
+        else -> "$roleLabel: Off"
+    }
+
+    Box {
+        Row(
+            modifier = Modifier
+                .heightIn(min = 42.dp)
+                .clip(RoundedCornerShape(8.dp))
+                .background(if (selectedId != null) accent.copy(alpha = 0.14f) else SurfaceSlateElevated)
+                .border(1.dp, if (selectedId != null) accent.copy(alpha = 0.6f) else BorderStroke, RoundedCornerShape(8.dp))
+                .clickable { expanded = true }
+                .padding(horizontal = 10.dp, vertical = 6.dp)
+                .testTag(testTag),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(3.dp)
+        ) {
+            Text(
+                text = displayText,
+                style = MonoStyles.readoutSmall.copy(
+                    color = if (selectedId != null) accent else TextSecondary,
+                    fontWeight = FontWeight.SemiBold,
+                    fontSize = 11.sp
+                ),
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+            Icon(Icons.Rounded.KeyboardArrowDown, null, tint = if (selectedId != null) accent else TextMuted, modifier = Modifier.size(16.dp))
+        }
+
+        DropdownMenu(
+            expanded = expanded,
+            onDismissRequest = { expanded = false },
+            modifier = Modifier
+                .background(SurfaceSlateElevated)
+                .border(1.dp, BorderStroke, RoundedCornerShape(8.dp))
+        ) {
+            if (allowNone) {
+                DropdownMenuItem(
+                    text = {
+                        Text(
+                            text = "Off (None)",
+                            style = MonoStyles.readout.copy(color = if (selectedId == null) CoralPrimary else TextSecondary)
+                        )
+                    },
+                    onClick = {
+                        onSelect(null)
+                        expanded = false
+                    }
+                )
+            }
+            channels.forEach { ch ->
+                val isSelected = ch.id == selectedId
+                DropdownMenuItem(
+                    text = {
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Box(modifier = Modifier.size(8.dp).background(ch.color, CircleShape))
+                            Text(
+                                text = "${ch.pinLabel} — ${ch.alias}",
+                                style = MonoStyles.readout.copy(
+                                    color = if (isSelected) ch.color else TextPrimary,
+                                    fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Normal
+                                )
+                            )
+                        }
+                    },
+                    onClick = {
+                        onSelect(ch.id)
+                        expanded = false
+                    }
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun <T> ValueSelectChip(
+    label: String,
+    options: List<T>,
+    formatOption: (T) -> String,
+    selected: T,
+    onSelect: (T) -> Unit
+) {
+    var expanded by remember { mutableStateOf(false) }
+    Box {
+        Row(
+            modifier = Modifier
+                .heightIn(min = 42.dp)
+                .clip(RoundedCornerShape(8.dp))
+                .background(SurfaceSlateElevated)
+                .border(1.dp, BorderStroke, RoundedCornerShape(8.dp))
+                .clickable { expanded = true }
+                .padding(horizontal = 10.dp, vertical = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(3.dp)
+        ) {
+            Text(label, style = MonoStyles.readoutSmall.copy(color = TextPrimary, fontSize = 11.sp))
+            Icon(Icons.Rounded.KeyboardArrowDown, null, tint = TextSecondary, modifier = Modifier.size(16.dp))
+        }
+        DropdownMenu(
+            expanded = expanded,
+            onDismissRequest = { expanded = false },
+            modifier = Modifier
+                .background(SurfaceSlateElevated)
+                .border(1.dp, BorderStroke, RoundedCornerShape(8.dp))
+        ) {
+            options.forEach { opt ->
+                val isSel = opt == selected
+                DropdownMenuItem(
+                    text = {
+                        Text(
+                            text = formatOption(opt),
+                            style = MonoStyles.readout.copy(
+                                color = if (isSel) CoralPrimary else TextPrimary,
+                                fontWeight = if (isSel) FontWeight.Bold else FontWeight.Normal
+                            )
+                        )
+                    },
+                    onClick = {
+                        onSelect(opt)
+                        expanded = false
+                    }
+                )
             }
         }
     }
@@ -411,19 +738,6 @@ private fun LiveSignalButton(isStreaming: Boolean, enabled: Boolean, onClick: ()
 }
 
 @Composable
-private fun PinMappingChip(text: String, bgColor: Color, borderColor: Color, textColor: Color) {
-    Box(
-        modifier = Modifier
-            .clip(RoundedCornerShape(6.dp))
-            .background(bgColor)
-            .border(1.dp, borderColor, RoundedCornerShape(6.dp))
-            .padding(horizontal = 10.dp, vertical = 4.dp)
-    ) {
-        Text(text, style = MonoStyles.readout.copy(fontSize = 11.5.sp, color = textColor, fontWeight = FontWeight.Medium), maxLines = 1)
-    }
-}
-
-@Composable
 private fun DecodedPacketCard(packet: DecodedPacket, isSelected: Boolean, onClick: () -> Unit) {
     val borderColor by animateColorAsState(if (isSelected) CoralPrimary else BorderStroke, label = "packetBorder")
     val cardBg by animateColorAsState(if (isSelected) SurfacePacketSelected else SurfaceSlate, label = "packetBg")
@@ -469,32 +783,39 @@ private fun DecodedPacketCard(packet: DecodedPacket, isSelected: Boolean, onClic
 
 @Composable
 private fun PatternChip(
-    pin: String,
+    channel: LogicChannelMeta,
     bit: PatternBit,
-    bgColor: Color,
-    borderColor: Color,
-    textColor: Color,
-    modifier: Modifier = Modifier,
     onClick: () -> Unit
 ) {
+    val active = bit != PatternBit.DONT_CARE
     Box(
-        modifier = modifier
-            .height(48.dp)
+        modifier = Modifier
+            .heightIn(min = 48.dp)
             .clip(RoundedCornerShape(7.dp))
             .clickable(onClick = onClick)
-            .testTag("pattern_chip_${pin.lowercase()}"),
+            .testTag("pattern_chip_${channel.pinLabel.lowercase()}"),
         contentAlignment = Alignment.Center
     ) {
-        Box(
+        Column(
             modifier = Modifier
-                .fillMaxWidth()
-                .height(34.dp)
                 .clip(RoundedCornerShape(6.dp))
-                .background(bgColor)
-                .border(1.dp, borderColor, RoundedCornerShape(6.dp)),
-            contentAlignment = Alignment.Center
+                .background(if (active) channel.color.copy(alpha = 0.22f) else channel.color.copy(alpha = 0.08f))
+                .border(1.dp, if (active) channel.color else channel.color.copy(alpha = 0.45f), RoundedCornerShape(6.dp))
+                .padding(horizontal = 10.dp, vertical = 5.dp),
+            horizontalAlignment = Alignment.CenterHorizontally
         ) {
-            Text("$pin: ${bit.symbol}", style = MonoStyles.readout.copy(fontSize = 11.5.sp, color = textColor, fontWeight = FontWeight.SemiBold), maxLines = 1)
+            Text(
+                text = "${channel.pinLabel}: ${bit.symbol}",
+                style = MonoStyles.readout.copy(fontSize = 11.5.sp, color = channel.color, fontWeight = FontWeight.SemiBold),
+                maxLines = 1
+            )
+            Text(
+                text = channel.alias,
+                fontSize = 9.sp,
+                color = TextMuted,
+                fontFamily = InterFontFamily,
+                maxLines = 1
+            )
         }
     }
 }

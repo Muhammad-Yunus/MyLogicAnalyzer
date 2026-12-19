@@ -16,7 +16,9 @@ import com.example.data.LogEntry
 import com.example.data.LogLevel
 import com.example.data.LogicAnalyzerRepository
 import com.example.data.LogicAnalyzerUiState
+import com.example.data.LogicChannelMeta
 import com.example.data.PatternBit
+import com.example.data.ProtocolConfig
 import com.example.data.TriggerMode
 import com.example.data.WaveformDecimator
 import kotlinx.coroutines.Dispatchers
@@ -183,6 +185,12 @@ class LogicAnalyzerViewModel(application: Application) : AndroidViewModel(applic
         }
         if (state.isCapturing) return
 
+        val enabledChannels = state.activeModeChannels.filter { it.enabled }
+        if (enabledChannels.isEmpty()) {
+            _uiState.update { it.copy(statusMessage = "Enable at least 1 probe channel first") }
+            return
+        }
+
         captureJob?.cancel()
         captureJob = viewModelScope.launch {
             _uiState.update {
@@ -194,13 +202,12 @@ class LogicAnalyzerViewModel(application: Application) : AndroidViewModel(applic
                 )
             }
 
-            val channels = state.captureBuffer.channels.filter { it.enabled }
             val result = repository.captureFromHardware(
                 sampleRateMsps = state.sampleRateMsps,
                 triggerConfig = state.triggerConfig,
-                channels = channels,
+                channels = enabledChannels,
                 firmwareMajorVersion = state.deviceInfo.protocolMajorVersion,
-                uartBaudRate = state.uartBaudRate,
+                protocolConfig = state.protocolConfig,
                 onStageChanged = { stage, text ->
                     _uiState.update { s ->
                         s.copy(connectionState = stage, transferStatusText = text)
@@ -402,9 +409,18 @@ class LogicAnalyzerViewModel(application: Application) : AndroidViewModel(applic
             DiagnosticLogger.d("CFG", "Pattern bit GP$pinId -> ${current[pinId]?.symbol}")
             state.copy(
                 triggerConfig = state.triggerConfig.copy(
-                    mode = TriggerMode.PATTERN_COMPLEX,
+                    mode = if (state.triggerConfig.mode == TriggerMode.EDGE) TriggerMode.PATTERN_COMPLEX else state.triggerConfig.mode,
                     patternBits = current
                 )
+            )
+        }
+    }
+
+    fun clearPatternBits() {
+        _uiState.update { state ->
+            state.copy(
+                triggerConfig = state.triggerConfig.copy(patternBits = emptyMap()),
+                statusMessage = "Pattern mask cleared (all X)"
             )
         }
     }
@@ -415,6 +431,7 @@ class LogicAnalyzerViewModel(application: Application) : AndroidViewModel(applic
     }
 
     fun updateEdgeChannel(pinId: Int) {
+        DiagnosticLogger.i("CFG", "Edge trigger pin -> GP$pinId")
         _uiState.update { it.copy(triggerConfig = it.triggerConfig.copy(edgeChannelId = pinId)) }
     }
 
@@ -428,14 +445,54 @@ class LogicAnalyzerViewModel(application: Application) : AndroidViewModel(applic
         }
     }
 
+    fun updateTotalSamples(samples: Int) {
+        _uiState.update { state ->
+            val clamped = samples.coerceIn(514, state.triggerConfig.captureMode.maxSamples)
+            DiagnosticLogger.i("CFG", "Buffer depth -> $clamped samples")
+            state.copy(
+                triggerConfig = state.triggerConfig.copy(totalSamples = clamped)
+            )
+        }
+    }
+
     fun updateCaptureMode(mode: CaptureMode) {
-        _uiState.update {
-            val clampedSamples = it.triggerConfig.totalSamples.coerceIn(514, mode.maxSamples)
-            it.copy(
-                triggerConfig = it.triggerConfig.copy(
-                    captureMode = mode,
-                    totalSamples = clampedSamples
+        _uiState.update { state ->
+            val clampedSamples = state.triggerConfig.totalSamples.coerceIn(514, mode.maxSamples)
+            val allowedIds = state.allChannels.take(mode.channelCount).map { it.id }.toSet()
+            val safeEdgePin = if (state.triggerConfig.edgeChannelId in allowedIds) {
+                state.triggerConfig.edgeChannelId
+            } else {
+                state.allChannels.first().id
+            }
+
+            // Make sure newly revealed channels in wider mode default cleanly to enabled if none were enabled
+            val updatedAll = state.allChannels.mapIndexed { idx, ch ->
+                if (idx < mode.channelCount && idx >= state.triggerConfig.captureMode.channelCount) {
+                    ch.copy(enabled = true)
+                } else {
+                    ch
+                }
+            }
+
+            val updatedBuffer = if (state.captureBuffer.isEmpty) {
+                CaptureBuffer.empty(
+                    sampleRateHz = state.sampleRateMsps * 1_000_000L,
+                    mode = mode,
+                    channels = updatedAll.take(mode.channelCount)
                 )
+            } else {
+                state.captureBuffer
+            }
+
+            state.copy(
+                allChannels = updatedAll,
+                captureBuffer = updatedBuffer,
+                triggerConfig = state.triggerConfig.copy(
+                    captureMode = mode,
+                    totalSamples = clampedSamples,
+                    edgeChannelId = safeEdgePin
+                ),
+                statusMessage = "Mode ${mode.channelCount} CH (${mode.maxSamples / 1024}k max)"
             )
         }
         DiagnosticLogger.i("CFG", "Capture mode -> ${mode.name} (max=${mode.maxSamples} samples)")
@@ -453,53 +510,167 @@ class LogicAnalyzerViewModel(application: Application) : AndroidViewModel(applic
         }
     }
 
+    /** Renames a probe's custom alias and propagates immediately across UI, waveform, decoder, and exports. */
+    fun renameChannel(pinId: Int, newAlias: String) {
+        val cleaned = newAlias.trim().take(16)
+        _uiState.update { state ->
+            val updatedAll = state.allChannels.map { ch ->
+                if (ch.id == pinId) {
+                    val fallback = "CH${ch.bitIndex}"
+                    ch.copy(alias = cleaned.ifBlank { fallback })
+                } else {
+                    ch
+                }
+            }
+            val syncedBuffer = syncBufferChannelMeta(state.captureBuffer, updatedAll, state.triggerConfig.captureMode)
+            DiagnosticLogger.i("CFG", "Renamed GP$pinId -> \"${cleaned.ifBlank { "default" }}\"")
+            state.copy(allChannels = updatedAll, captureBuffer = syncedBuffer)
+        }
+        val buf = _uiState.value.captureBuffer
+        if (!buf.isEmpty) {
+            scheduleDecimation(buf, _uiState.value.viewportStartUs, _uiState.value.viewportSpanUs)
+        }
+    }
+
     fun toggleChannelEnabled(pinId: Int) {
         viewModelScope.launch {
             val state = _uiState.value
-            val updatedMask = state.enabledChannelMask.toMutableSet()
-            if (updatedMask.contains(pinId) && updatedMask.size > 1) {
-                updatedMask.remove(pinId)
-            } else {
-                updatedMask.add(pinId)
+            val modeLimit = state.triggerConfig.captureMode.channelCount
+            val enabledInModeCount = state.allChannels.take(modeLimit).count { it.enabled }
+            val target = state.allChannels.firstOrNull { it.id == pinId } ?: return@launch
+
+            if (target.enabled && enabledInModeCount <= 1) {
+                _uiState.update { it.copy(statusMessage = "At least 1 channel must remain enabled") }
+                return@launch
             }
-            val updatedChannels = state.captureBuffer.channels.map { ch ->
-                ch.copy(enabled = updatedMask.contains(ch.id))
+
+            val updatedAll = state.allChannels.map { ch ->
+                if (ch.id == pinId) ch.copy(enabled = !ch.enabled) else ch
             }
-            val updatedBuffer = CaptureBuffer(
-                sampleRateHz = state.captureBuffer.sampleRateHz,
-                captureMode = state.captureBuffer.captureMode,
-                totalPoints = state.captureBuffer.totalPoints,
-                durationUs = state.captureBuffer.durationUs,
-                bufferSizeBytes = state.captureBuffer.bufferSizeBytes,
-                channels = updatedChannels,
-                packedSamples = state.captureBuffer.packedSamples,
-                i2cBubbles = state.captureBuffer.i2cBubbles,
-                decodedPackets = state.captureBuffer.decodedPackets,
-                uartPreview = state.captureBuffer.uartPreview,
-                spiPreview = state.captureBuffer.spiPreview,
-                transferTimeMs = state.captureBuffer.transferTimeMs,
-                transferThroughputKbps = state.captureBuffer.transferThroughputKbps,
-                capturedAtMillis = state.captureBuffer.capturedAtMillis
-            )
-            val redecoded = repository.redecodeBuffer(updatedBuffer, state.uartBaudRate)
+            val syncedBuffer = syncBufferChannelMeta(state.captureBuffer, updatedAll, state.triggerConfig.captureMode)
+            val redecoded = repository.redecodeBuffer(syncedBuffer, state.protocolConfig)
             _uiState.update {
-                it.copy(enabledChannelMask = updatedMask, captureBuffer = redecoded)
+                it.copy(allChannels = updatedAll, captureBuffer = redecoded)
             }
-            scheduleDecimation(redecoded, state.viewportStartUs, state.viewportSpanUs)
+            if (!redecoded.isEmpty) {
+                scheduleDecimation(redecoded, state.viewportStartUs, state.viewportSpanUs)
+            }
         }
     }
 
-    fun updateI2cClock(khz: Int) {
-        _uiState.update { it.copy(i2cClockKhz = khz) }
+    private fun syncBufferChannelMeta(
+        buffer: CaptureBuffer,
+        allChannels: List<LogicChannelMeta>,
+        captureMode: CaptureMode
+    ): CaptureBuffer {
+        val byId = allChannels.associateBy { it.id }
+        val updatedChannels = if (buffer.isEmpty) {
+            allChannels.take(captureMode.channelCount)
+        } else {
+            buffer.channels.map { existing ->
+                val meta = byId[existing.id]
+                if (meta != null) {
+                    existing.copy(alias = meta.alias, enabled = meta.enabled, color = meta.color)
+                } else {
+                    existing
+                }
+            }
+        }
+        return CaptureBuffer(
+            sampleRateHz = buffer.sampleRateHz,
+            captureMode = buffer.captureMode,
+            totalPoints = buffer.totalPoints,
+            durationUs = buffer.durationUs,
+            bufferSizeBytes = buffer.bufferSizeBytes,
+            channels = updatedChannels,
+            packedSamples = buffer.packedSamples,
+            i2cBubbles = buffer.i2cBubbles,
+            decodedPackets = buffer.decodedPackets,
+            uartPreview = buffer.uartPreview,
+            spiPreview = buffer.spiPreview,
+            transferTimeMs = buffer.transferTimeMs,
+            transferThroughputKbps = buffer.transferThroughputKbps,
+            capturedAtMillis = buffer.capturedAtMillis
+        )
     }
 
-    fun updateUartBaud(baud: Int) {
-        viewModelScope.launch {
-            val state = _uiState.value
-            val redecoded = repository.redecodeBuffer(state.captureBuffer, baud)
-            _uiState.update { it.copy(uartBaudRate = baud, captureBuffer = redecoded) }
+    fun updateI2cConfig(
+        enabled: Boolean = _uiState.value.protocolConfig.i2c.enabled,
+        sclChannelId: Int = _uiState.value.protocolConfig.i2c.sclChannelId,
+        sdaChannelId: Int = _uiState.value.protocolConfig.i2c.sdaChannelId,
+        clockKhz: Int = _uiState.value.protocolConfig.i2c.clockKhz
+    ) {
+        updateProtocolConfig { cfg ->
+            cfg.copy(
+                i2c = cfg.i2c.copy(
+                    enabled = enabled,
+                    sclChannelId = sclChannelId,
+                    sdaChannelId = sdaChannelId,
+                    clockKhz = clockKhz
+                )
+            )
+        }
+        DiagnosticLogger.i("CFG", "I2C: enabled=$enabled SCL=GP$sclChannelId SDA=GP$sdaChannelId ${clockKhz}kHz")
+    }
+
+    fun updateUartConfig(
+        enabled: Boolean = _uiState.value.protocolConfig.uart.enabled,
+        rxChannelId: Int = _uiState.value.protocolConfig.uart.rxChannelId,
+        baudRate: Int = _uiState.value.protocolConfig.uart.baudRate
+    ) {
+        updateProtocolConfig { cfg ->
+            cfg.copy(
+                uart = cfg.uart.copy(
+                    enabled = enabled,
+                    rxChannelId = rxChannelId,
+                    baudRate = baudRate
+                )
+            )
+        }
+        DiagnosticLogger.i("CFG", "UART: enabled=$enabled RX=GP$rxChannelId ${baudRate}bps")
+    }
+
+    fun updateSpiConfig(
+        enabled: Boolean = _uiState.value.protocolConfig.spi.enabled,
+        sckChannelId: Int = _uiState.value.protocolConfig.spi.sckChannelId,
+        mosiChannelId: Int = _uiState.value.protocolConfig.spi.mosiChannelId,
+        misoChannelId: Int? = _uiState.value.protocolConfig.spi.misoChannelId,
+        csChannelId: Int? = _uiState.value.protocolConfig.spi.csChannelId
+    ) {
+        updateProtocolConfig { cfg ->
+            cfg.copy(
+                spi = cfg.spi.copy(
+                    enabled = enabled,
+                    sckChannelId = sckChannelId,
+                    mosiChannelId = mosiChannelId,
+                    misoChannelId = misoChannelId,
+                    csChannelId = csChannelId
+                )
+            )
+        }
+        DiagnosticLogger.i("CFG", "SPI: enabled=$enabled SCK=GP$sckChannelId MOSI=GP$mosiChannelId MISO=${misoChannelId?.let { "GP$it" } ?: "off"} CS=${csChannelId?.let { "GP$it" } ?: "off"}")
+    }
+
+    private fun updateProtocolConfig(transform: (ProtocolConfig) -> ProtocolConfig) {
+        val nextConfig = transform(_uiState.value.protocolConfig)
+        _uiState.update { it.copy(protocolConfig = nextConfig) }
+        val buffer = _uiState.value.captureBuffer
+        if (!buffer.isEmpty) {
+            viewModelScope.launch {
+                val redecoded = repository.redecodeBuffer(buffer, nextConfig)
+                _uiState.update {
+                    it.copy(
+                        captureBuffer = redecoded,
+                        selectedPacketId = redecoded.decodedPackets.firstOrNull()?.id
+                    )
+                }
+            }
         }
     }
+
+    fun updateI2cClock(khz: Int) = updateI2cConfig(clockKhz = khz)
+
+    fun updateUartBaud(baud: Int) = updateUartConfig(baudRate = baud)
 
     fun toggleExportSheet(show: Boolean) {
         _uiState.update { it.copy(showExportSheet = show) }

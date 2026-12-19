@@ -163,6 +163,7 @@ fun WaveformScreen(
             onMoveCursor2 = onMoveCursor2,
             onDoubleTapReset = onResetViewport,
             onScanUsb = onScanUsb,
+            showI2cTrack = uiState.protocolConfig.i2c.enabled,
             modifier = Modifier
                 .fillMaxWidth()
                 .weight(1f)
@@ -194,12 +195,22 @@ fun WaveformScreen(
                         .padding(horizontal = 12.dp),
                     contentAlignment = Alignment.CenterStart
                 ) {
+                    val triggerLabel = if (trig.mode == com.example.data.TriggerMode.EDGE) {
+                        val ch = uiState.channelById(trig.edgeChannelId)
+                        val pinText = ch?.let { "${it.pinLabel}(${it.alias})" } ?: "GP${trig.edgeChannelId}"
+                        "$pinText ${trig.edgeType.symbol} Edge"
+                    } else {
+                        val setBits = trig.patternBits.count { (id, bit) ->
+                            bit != com.example.data.PatternBit.DONT_CARE && uiState.activeModeChannels.any { it.id == id }
+                        }
+                        "${trig.mode.label} ($setBits bit)"
+                    }
                     val triggerText = buildAnnotatedString {
                         withStyle(SpanStyle(color = TextSecondary, fontFamily = InterFontFamily)) {
                             append("Trigger: ")
                         }
                         withStyle(SpanStyle(color = TextPrimary, fontFamily = InterFontFamily, fontWeight = FontWeight.Medium)) {
-                            append("GP${trig.edgeChannelId} ${trig.edgeType.symbol} ${trig.mode.label}")
+                            append(triggerLabel)
                         }
                         withStyle(SpanStyle(color = TextMuted)) { append("  •  ") }
                         withStyle(SpanStyle(color = TextSecondary, fontFamily = InterFontFamily)) {
@@ -209,7 +220,7 @@ fun WaveformScreen(
                             append("${trig.preTriggerPercent}%")
                         }
                     }
-                    Text(text = triggerText, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Text(text = triggerText, fontSize = 11.5.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
             }
 
