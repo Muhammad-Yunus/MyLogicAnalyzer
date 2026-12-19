@@ -19,7 +19,9 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
+import android.widget.Toast
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.Refresh
@@ -36,8 +38,11 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -85,6 +90,8 @@ fun SettingsScreen(
     modifier: Modifier = Modifier
 ) {
     val info = uiState.deviceInfo
+    val context = LocalContext.current
+    val clipboard = LocalClipboardManager.current
     val filteredLogs = if (uiState.logFilterLevel == null) {
         logEntries
     } else {
@@ -296,7 +303,20 @@ fun SettingsScreen(
                         Text("Diagnostic Log (PicoLA)", color = TextPrimary, fontFamily = InterFontFamily, fontWeight = FontWeight.SemiBold, fontSize = 15.sp)
                         Text("${filteredLogs.size} / ${logEntries.size} entries", style = MonoStyles.readoutSmall.copy(color = TextMuted))
                     }
-                    Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(2.dp)) {
+                        Box(
+                            modifier = Modifier
+                                .size(48.dp)
+                                .clip(RoundedCornerShape(10.dp))
+                                .clickable {
+                                    clipboard.setText(AnnotatedString(com.example.data.DiagnosticLogger.exportAsText()))
+                                    Toast.makeText(context, "Diagnostic log copied", Toast.LENGTH_SHORT).show()
+                                }
+                                .testTag("copy_logs_button"),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(Icons.Rounded.ContentCopy, "Copy diagnostic log", tint = ChannelCyan, modifier = Modifier.size(18.dp))
+                        }
                         Box(
                             modifier = Modifier.size(48.dp).clip(RoundedCornerShape(10.dp)).clickable(onClick = onExportLogs).testTag("export_logs_button"),
                             contentAlignment = Alignment.Center
@@ -368,15 +388,21 @@ fun SettingsScreen(
 private fun LogFilterChip(label: String, selected: Boolean, accent: Color, onClick: () -> Unit) {
     Box(
         modifier = Modifier
-            .height(34.dp)
+            .heightIn(min = 48.dp)
             .clip(RoundedCornerShape(8.dp))
-            .background(if (selected) accent.copy(alpha = 0.2f) else SurfaceSlateElevated)
-            .border(1.dp, if (selected) accent else BorderStroke, RoundedCornerShape(8.dp))
-            .clickable(onClick = onClick)
-            .padding(horizontal = 12.dp),
+            .clickable(onClick = onClick),
         contentAlignment = Alignment.Center
     ) {
-        Text(label, style = MonoStyles.readoutSmall.copy(color = if (selected) accent else TextSecondary, fontWeight = FontWeight.SemiBold))
+        Box(
+            modifier = Modifier
+                .height(34.dp)
+                .background(if (selected) accent.copy(alpha = 0.2f) else SurfaceSlateElevated, RoundedCornerShape(8.dp))
+                .border(1.dp, if (selected) accent else BorderStroke, RoundedCornerShape(8.dp))
+                .padding(horizontal = 12.dp),
+            contentAlignment = Alignment.Center
+        ) {
+            Text(label, style = MonoStyles.readoutSmall.copy(color = if (selected) accent else TextSecondary, fontWeight = FontWeight.SemiBold))
+        }
     }
 }
 

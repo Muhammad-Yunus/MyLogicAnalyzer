@@ -126,8 +126,8 @@ object DiagnosticLogger {
         return sb.toString()
     }
 
-    /** Formats a short byte prefix into uppercase hex for protocol TX/RX debugging. */
-    fun hexPreview(bytes: ByteArray, length: Int = bytes.size, maxBytes: Int = 24): String {
+    /** Formats bytes into uppercase hex for protocol TX/RX debugging. */
+    fun hexPreview(bytes: ByteArray, length: Int = bytes.size, maxBytes: Int = 96): String {
         if (length <= 0) return "<empty>"
         val count = minOf(length, maxBytes, bytes.size)
         val sb = StringBuilder(count * 3 + 8)

@@ -50,7 +50,7 @@ data class RawCaptureResult(
  * Guarantees:
  * - All USB I/O serialized via [ioMutex] (never interleaves TX/RX packets)
  * - Real `ACTION_USB_DEVICE_ATTACHED` & `ACTION_USB_DEVICE_DETACHED` handling
- * - Exact `gusmanb` packed `CAPTURE_REQUEST` binary layout + `0xF0` byte stuffing
+ * - Exact `gusmanb` ARM-aligned `CAPTURE_REQUEST` binary layout + `0xF0` byte stuffing
  * - Bounded memory safety check prior to sample buffer allocation
  * - Comprehensive structured logging via [DiagnosticLogger]
  */
@@ -106,6 +106,7 @@ class GusmanbUsbClient(private val context: Context) {
     @Volatile private var readEndpoint: UsbEndpoint? = null
     @Volatile private var writeEndpoint: UsbEndpoint? = null
     @Volatile private var activeDevice: UsbDevice? = null
+    @Volatile private var lastFirmwareVersion: String = "unknown"
 
     private var onPermissionCallback: ((Boolean, UsbDevice?) -> Unit)? = null
     private var onDeviceAttachedCallback: ((UsbDevice) -> Unit)? = null
@@ -402,6 +403,7 @@ class GusmanbUsbClient(private val context: Context) {
             }
 
             DiagnosticLogger.i(LOG_PROTO, "RX DEVICE_INFO: \"$line\"")
+            lastFirmwareVersion = line
             val dev = activeDevice
             val major = parseMajorVersion(line)
             val isPico2 = line.contains("V6", true) || line.contains("RP2350", true) || line.contains("PICO2", true)
@@ -443,14 +445,17 @@ class GusmanbUsbClient(private val context: Context) {
             }
 
             val mode = triggerConfig.captureMode
-            val requestedTotal = triggerConfig.totalSamples.coerceIn(514, mode.maxSamples)
+            val loops = triggerConfig.loopCount.coerceIn(0, 255)
+            // Keep pre + post * (loopCount + 1) strictly below hardware maxSamples
+            val maxSingleTotal = ((mode.maxSamples - 1) / (loops + 1)).coerceAtLeast(514)
+            val requestedTotal = triggerConfig.totalSamples.coerceIn(514, maxSingleTotal)
             val preSamples = ((requestedTotal.toLong() * triggerConfig.preTriggerPercent) / 100L)
                 .toInt()
                 .coerceIn(2, requestedTotal - 512)
             val postSamples = (requestedTotal - preSamples).coerceAtLeast(512)
 
             // Guard JVM heap before allocating IntArray
-            val estimatedIntBytes = (preSamples + postSamples).toLong() * 4L
+            val estimatedIntBytes = (preSamples + postSamples * (loops + 1)).toLong() * 4L
             val freeHeap = Runtime.getRuntime().maxMemory() -
                 (Runtime.getRuntime().totalMemory() - Runtime.getRuntime().freeMemory())
             if (estimatedIntBytes + MIN_HEADROOM_BYTES > freeHeap) {
@@ -469,10 +474,12 @@ class GusmanbUsbClient(private val context: Context) {
                 firmwareMajorVersion = firmwareMajorVersion
             )
             val frame = buildEscapedFrame(requestPayload)
+            val trigCh = gpioToFirmwareChannel(triggerConfig.edgeChannelId)
+            val fwChannels = channels.joinToString(",") { "CH${gpioToFirmwareChannel(it.id)}(GP${it.id})" }
             DiagnosticLogger.i(
                 LOG_PROTO,
-                "TX CAPTURE_REQUEST: mode=${mode.name} freq=${sampleRateHz}Hz pre=$preSamples post=$postSamples trig=${triggerConfig.mode.name} pin=GP${triggerConfig.edgeChannelId}",
-                "payload=${requestPayload.size}B frame=${frame.size}B hex=${DiagnosticLogger.hexPreview(frame)}"
+                "TX CAPTURE_REQUEST: fw=\"$lastFirmwareVersion\"(v$firmwareMajorVersion) mode=${mode.name} freq=${sampleRateHz}Hz pre=$preSamples post=$postSamples loop=$loops trig=${triggerConfig.mode.name} ch=$trigCh(GP${triggerConfig.edgeChannelId}) [$fwChannels]",
+                "payload=${requestPayload.size}B frame=${frame.size}B hex=${DiagnosticLogger.hexPreview(frame, maxBytes = frame.size)}"
             )
 
             drainInputBufferLocked()
@@ -484,11 +491,12 @@ class GusmanbUsbClient(private val context: Context) {
             val ack = readAsciiLineLocked(timeoutMs = CMD_READ_TIMEOUT_MS * 2)
             DiagnosticLogger.i(LOG_PROTO, "RX CAPTURE_ACK: \"$ack\"")
             if (ack.contains("ERROR", ignoreCase = true) || ack.isBlank()) {
-                return@withContext Result.failure(
-                    IllegalStateException(
-                        if (ack.isBlank()) "Timeout waiting for CAPTURE_STARTED ack" else "Firmware rejected capture: $ack"
-                    )
-                )
+                val detail = if (ack.isBlank()) {
+                    "Timeout waiting for CAPTURE_STARTED ack (fw=$lastFirmwareVersion)"
+                } else {
+                    "Firmware \"$lastFirmwareVersion\" rejected capture: $ack"
+                }
+                return@withContext Result.failure(IllegalStateException(detail))
             }
 
             onStageChanged(ConnectionState.CAPTURING, "Armed • waiting for RP2350 trigger…")
@@ -632,21 +640,38 @@ class GusmanbUsbClient(private val context: Context) {
     }
 
     /**
-     * Builds the exact packed little-endian `CAPTURE_REQUEST` struct matching `LogicAnalyzer_Structs.h`:
-     *   uint8_t  triggerType;       // 0=edge, 1=complex pattern, 2=fast pattern
-     *   uint8_t  trigger;           // edge pin or base pattern pin
-     *   uint8_t  invertedOrCount;   // edge inverted (0/1) OR pattern pin count
-     *   uint16_t triggerValue;      // pattern bit value (LE)
-     *   uint8_t  channels[24];      // fixed 24-byte array of pin indices
-     *   uint8_t  channelCount;      // count of enabled channels (1..24)
-     *   uint32_t frequency;         // Hz (LE)
-     *   uint32_t preSamples;        // min 2 (LE)
-     *   uint32_t postSamples;       // min 512 (LE)
-     *   uint8_t  loopCount;         // burst loop count (v5/v6)
-     *   uint8_t  measureBursts;     // burst timestamp flag (v6)
-     *   uint8_t  captureMode;       // 0=8ch, 1=16ch, 2=24ch
+     * Maps a physical RP2350 GPIO pin number (GP2..GP22, GP26..GP28) to the 0-based
+     * logical channel index expected by `gusmanb/logicanalyzer` `pinMap[]`.
+     *   pinMap[] = {2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,26,27,28}
      */
-    private fun buildCaptureRequestPayload(
+    internal fun gpioToFirmwareChannel(gpioPin: Int): Int = when (gpioPin) {
+        in 2..22 -> gpioPin - 2
+        in 26..28 -> gpioPin - 5 // GP26 -> 21, GP27 -> 22, GP28 -> 23
+        else -> gpioPin.coerceIn(0, 23)
+    }
+
+    /**
+     * Builds the exact ARM Cortex-M33 naturally aligned little-endian `CAPTURE_REQUEST` struct
+     * matching `LogicAnalyzer_Structs.h` (no `#pragma pack`) and the C# host driver's
+     * `[StructLayout(LayoutKind.Sequential)]` layout:
+     *   payload[0]      uint8_t  cmd = 0x01
+     *   struct +0       uint8_t  triggerType;       // 0=edge, 1=complex pattern, 2=fast pattern
+     *   struct +1       uint8_t  trigger;           // 0-based logical channel index
+     *   struct +2       uint8_t  invertedOrCount;   // edge inverted (0/1) OR pattern pin count
+     *   struct +3       uint8_t  _pad0 = 0;         // alignment pad before uint16_t triggerValue
+     *   struct +4..5    uint16_t triggerValue;      // pattern bit value (LE)
+     *   struct +6..29   uint8_t  channels[24];      // 0-based logical channel indices
+     *   struct +30      uint8_t  channelCount;      // count of enabled channels (1..24)
+     *   struct +31      uint8_t  _pad1 = 0;         // alignment pad before uint32_t frequency
+     *   struct +32..35  uint32_t frequency;         // Hz (LE)
+     *   struct +36..39  uint32_t preSamples;        // min 2 (LE)
+     *   struct +40..43  uint32_t postSamples;       // min 512 (LE)
+     *   struct +44..47  [v4: captureMode, 0, 0, 0]
+     *                   [v5: loopCount, captureMode, 0, 0]
+     *                   [v6: loopCount, measureBursts, captureMode, 0]
+     * Total: 1 (cmd) + 48 (sizeof(CAPTURE_REQUEST)) = 49 bytes.
+     */
+    internal fun buildCaptureRequestPayload(
         sampleRateHz: Long,
         preSamples: Int,
         postSamples: Int,
@@ -655,55 +680,76 @@ class GusmanbUsbClient(private val context: Context) {
         mode: CaptureMode,
         firmwareMajorVersion: Int
     ): ByteArray {
-        val out = ByteArrayOutputStream(48)
+        val out = ByteArrayOutputStream(49)
         out.write(CMD_CAPTURE_REQUEST)
-        out.write(triggerConfig.mode.wireValue and 0xFF)
+        out.write(triggerConfig.mode.wireValue and 0xFF) // +0 triggerType
 
         if (triggerConfig.mode == TriggerMode.EDGE) {
-            out.write(triggerConfig.edgeChannelId and 0xFF)
+            out.write(gpioToFirmwareChannel(triggerConfig.edgeChannelId) and 0xFF) // +1 trigger
             val inverted = (triggerConfig.edgeType == EdgeType.FALLING) xor triggerConfig.inverted
-            out.write(if (inverted) 1 else 0)
-            writeShortLE(out, 0)
+            out.write(if (inverted) 1 else 0) // +2 inverted
+            out.write(0)                      // +3 alignment pad for uint16_t
+            writeShortLE(out, 0)              // +4..5 triggerValue
         } else {
-            // Pattern trigger: derive base pin, contiguous count, and target bitmask
+            // Pattern trigger: derive base logical channel, contiguous count, and target bitmask
             val sortedPins = triggerConfig.patternBits.keys.sorted()
-            val basePin = sortedPins.firstOrNull() ?: 0
-            val count = ((sortedPins.lastOrNull() ?: basePin) - basePin + 1).coerceIn(1, 16)
+            val baseGpio = sortedPins.firstOrNull() ?: 2
+            val baseChannel = gpioToFirmwareChannel(baseGpio)
+            val count = ((sortedPins.lastOrNull() ?: baseGpio) - baseGpio + 1).coerceIn(1, 16)
             var value = 0
             for (i in 0 until count) {
-                if (triggerConfig.patternBits[basePin + i] == PatternBit.HIGH) {
+                if (triggerConfig.patternBits[baseGpio + i] == PatternBit.HIGH) {
                     value = value or (1 shl i)
                 }
             }
-            out.write(basePin and 0xFF)
-            out.write(count and 0xFF)
-            writeShortLE(out, value)
+            out.write(baseChannel and 0xFF) // +1 trigger base channel
+            out.write(count and 0xFF)       // +2 count
+            out.write(0)                    // +3 alignment pad for uint16_t
+            writeShortLE(out, value)        // +4..5 triggerValue
         }
 
-        // Fixed 24-byte channel array
-        val channelCount = channels.size.coerceIn(1, 24)
+        // +6..29 Fixed 24-byte logical channel index array
+        val maxAllowedCh = when (mode) {
+            CaptureMode.MODE_8CH -> 7
+            CaptureMode.MODE_16CH -> 15
+            CaptureMode.MODE_24CH -> 23
+        }
+        val channelCount = channels.size.coerceIn(1, minOf(24, mode.channelCount))
         for (i in 0 until 24) {
-            if (i < channelCount) out.write(channels[i].id and 0xFF) else out.write(0)
+            if (i < channelCount) {
+                val logicalCh = gpioToFirmwareChannel(channels[i].id).coerceIn(0, maxAllowedCh)
+                out.write(logicalCh and 0xFF)
+            } else {
+                out.write(0)
+            }
         }
-        out.write(channelCount)
+        out.write(channelCount) // +30 channelCount
+        out.write(0)            // +31 alignment pad for uint32_t
 
-        writeIntLE(out, sampleRateHz.coerceIn(1_000L, 400_000_000L).toInt())
-        writeIntLE(out, preSamples)
-        writeIntLE(out, postSamples)
+        writeIntLE(out, sampleRateHz.coerceIn(1_000L, 400_000_000L).toInt()) // +32..35 frequency
+        writeIntLE(out, preSamples)                                          // +36..39 preSamples
+        writeIntLE(out, postSamples)                                         // +40..43 postSamples
+
+        val loops = triggerConfig.loopCount.coerceIn(0, 255)
         if (firmwareMajorVersion >= 5) {
-            out.write(triggerConfig.loopCount and 0xFF)
+            out.write(loops) // +44 loopCount
         }
         if (firmwareMajorVersion >= 6) {
-            out.write(if (triggerConfig.loopCount > 0) 1 else 0)
+            out.write(if (loops > 0) 1 else 0) // +45 measureBursts
         }
-        out.write(mode.wireValue and 0xFF)
+        out.write(mode.wireValue and 0xFF) // +44 (v4) / +45 (v5) / +46 (v6) captureMode
+
+        // Pad struct tail to 4-byte ARM alignment (sizeof(CAPTURE_REQUEST) == 48 -> payload == 49B)
+        while (out.size() < 49) {
+            out.write(0)
+        }
         return out.toByteArray()
     }
 
     /**
      * Wraps payload with `0x55 0xAA` header, `0xF0` XOR `0xF0` escaping, and `0xAA 0x55` footer.
      */
-    private fun buildEscapedFrame(payload: ByteArray): ByteArray {
+    internal fun buildEscapedFrame(payload: ByteArray): ByteArray {
         val out = ByteArrayOutputStream(payload.size + 12)
         out.write(FRAME_START_1)
         out.write(FRAME_START_2)
@@ -868,6 +914,7 @@ class GusmanbUsbClient(private val context: Context) {
             readEndpoint = null
             writeEndpoint = null
             activeDevice = null
+            lastFirmwareVersion = "unknown"
         }
     }
 }
