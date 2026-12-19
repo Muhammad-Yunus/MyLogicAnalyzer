@@ -221,8 +221,9 @@ fun WaveformViewportCanvas(
                                         val zoom = event.calculateZoom()
                                         val pan = event.calculatePan()
                                         if (zoom != 1f || pan.x != 0f) {
-                                            val maxDur = captureBuffer.durationUs.coerceAtLeast(1f)
-                                            val nextSpan = (curSpan / zoom).coerceIn((maxDur / 500f).coerceAtLeast(0.5f), maxDur)
+                                            val maxDur = captureBuffer.durationUs.coerceAtLeast(0.1f)
+                                            val minSpan = (32f / captureBuffer.sampleRateMsps.coerceAtLeast(1f)).coerceAtLeast(0.08f)
+                                            val nextSpan = (curSpan / zoom).coerceIn(minSpan.coerceAtMost(maxDur), maxDur)
                                             val centerUs = curStart + curSpan * 0.5f
                                             curStart = centerUs - nextSpan * 0.5f - (pan.x / widthPx) * nextSpan
                                             curSpan = nextSpan
@@ -262,7 +263,7 @@ fun WaveformViewportCanvas(
                     val deltaBandPx = 26.dp.toPx()
                     val plotBottom = (h - bottomAxisPx - deltaBandPx).coerceAtLeast(topPx + 60f)
                     val plotHeight = (plotBottom - topPx).coerceAtLeast(1f)
-                    val spanSafe = viewportSpanUs.coerceAtLeast(1f)
+                    val spanSafe = viewportSpanUs.coerceAtLeast(0.08f)
                     val viewEndUs = viewportStartUs + spanSafe
                     fun usToX(us: Float): Float = ((us - viewportStartUs) / spanSafe) * w
 
@@ -483,7 +484,7 @@ private fun DrawScope.drawDecimatedTrace(
     val highY = rowTop + rowHeight * 0.24f
     val lowY = rowTop + rowHeight * 0.78f
     val colW = size.width / cols
-    val strokeW = 1.4.dp.toPx()
+    val strokeW = 1.05.dp.toPx()
     val color = trace.channel.color
 
     var prevExitY = if (trace.exitLevel[0].toInt() != 0) highY else lowY
@@ -493,14 +494,14 @@ private fun DrawScope.drawDecimatedTrace(
         val hi = trace.maxLevel[c].toInt()
         if (lo != hi) {
             // Multiple transitions inside this pixel column: draw full vertical envelope bar
-            drawLine(color, Offset(x, highY), Offset(x, lowY), strokeW, cap = StrokeCap.Square)
+            drawLine(color, Offset(x, highY), Offset(x, lowY), strokeW, cap = StrokeCap.Butt)
             prevExitY = if (trace.exitLevel[c].toInt() != 0) highY else lowY
         } else {
             val y = if (hi != 0) highY else lowY
             if (c > 0 && prevExitY != y) {
-                drawLine(color, Offset(x, prevExitY), Offset(x, y), strokeW, cap = StrokeCap.Square)
+                drawLine(color, Offset(x, prevExitY), Offset(x, y), strokeW, cap = StrokeCap.Butt)
             }
-            drawLine(color, Offset(x, y), Offset(x + colW + 0.5f, y), strokeW, cap = StrokeCap.Square)
+            drawLine(color, Offset(x, y), Offset(x + colW + 0.5f, y), strokeW, cap = StrokeCap.Butt)
             prevExitY = y
         }
     }
@@ -575,6 +576,10 @@ private fun DrawScope.drawArrowHead(tipX: Float, centerY: Float, pointingLeft: B
 }
 
 private fun chooseGridStepUs(spanUs: Float): Float = when {
+    spanUs <= 0.4f -> 0.1f
+    spanUs <= 1.2f -> 0.25f
+    spanUs <= 2.8f -> 0.5f
+    spanUs <= 6f -> 1f
     spanUs <= 20f -> 2f
     spanUs <= 75f -> 10f
     spanUs <= 160f -> 25f
@@ -584,7 +589,8 @@ private fun chooseGridStepUs(spanUs: Float): Float = when {
 }
 
 private fun formatAxisTime(us: Float): String = when {
-    abs(us) < 0.05f -> "0.0 uS"
+    abs(us) < 0.001f -> "0.0 uS"
+    us < 10f -> String.format(Locale.US, "%.2f uS", us)
     us < 100f -> String.format(Locale.US, "%.1f uS", us)
     else -> String.format(Locale.US, "%.0f uS", us)
 }

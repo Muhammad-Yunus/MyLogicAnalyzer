@@ -320,14 +320,18 @@ class LogicAnalyzerViewModel(application: Application) : AndroidViewModel(applic
     }
 
     fun setSampleRate(msps: Int) {
-        val maxMsps = ((_uiState.value.deviceInfo?.maxFrequencyHz ?: 120_000_000L) / 1_000_000L).toInt()
-        val clamped = msps.coerceIn(1, maxMsps.coerceAtLeast(100))
-        DiagnosticLogger.i("CFG", "Sample rate set to $clamped MS/s")
+        val info = _uiState.value.deviceInfo
+        val maxStandardMsps = ((info?.maxFrequencyHz ?: 200_000_000L) / 1_000_000L).toInt()
+        val maxBlastMsps = ((info?.blastFrequencyHz ?: 400_000_000L) / 1_000_000L).toInt()
+        val upperBound = maxOf(maxStandardMsps, maxBlastMsps).coerceAtLeast(200)
+        val clamped = msps.coerceIn(1, upperBound)
+        val isBlast = clamped > maxStandardMsps
+        DiagnosticLogger.i("CFG", "Sample rate set to $clamped MS/s${if (isBlast) " (Blast/OC)" else ""}")
         _uiState.update {
             it.copy(
                 sampleRateMsps = clamped,
                 showSampleRateMenu = false,
-                statusMessage = "Sample rate set to $clamped MS/s"
+                statusMessage = "Sample rate set to $clamped MS/s${if (isBlast) " (Blast)" else ""}"
             )
         }
     }
@@ -339,8 +343,10 @@ class LogicAnalyzerViewModel(application: Application) : AndroidViewModel(applic
     fun setViewport(startUs: Float, spanUs: Float) {
         val buffer = _uiState.value.captureBuffer
         if (buffer.isEmpty) return
-        val maxDur = buffer.durationUs.coerceAtLeast(1f)
-        val clampedSpan = spanUs.coerceIn((maxDur / 500f).coerceAtLeast(0.5f), maxDur)
+        val maxDur = buffer.durationUs.coerceAtLeast(0.1f)
+        // Allow deep zoom down to ~32 individual samples across the screen (e.g. 0.16 uS at 200 MS/s)
+        val minSpanUs = (32f / buffer.sampleRateMsps.coerceAtLeast(1f)).coerceAtLeast(0.08f)
+        val clampedSpan = spanUs.coerceIn(minSpanUs.coerceAtMost(maxDur), maxDur)
         val clampedStart = startUs.coerceIn(0f, (maxDur - clampedSpan).coerceAtLeast(0f))
         _uiState.update {
             it.copy(viewportStartUs = clampedStart, viewportSpanUs = clampedSpan)

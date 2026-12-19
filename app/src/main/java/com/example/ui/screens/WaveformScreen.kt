@@ -257,21 +257,26 @@ fun WaveformScreen(
                         .background(SurfaceSlateElevated)
                         .border(1.dp, BorderStroke, RoundedCornerShape(8.dp))
                 ) {
-                    uiState.availableSampleRatesMsps.forEach { rate ->
-                        val isSelected = rate == uiState.sampleRateMsps
-                        DropdownMenuItem(
-                            text = {
-                                Text(
-                                    text = "$rate MS/s",
-                                    style = MonoStyles.readout.copy(
-                                        color = if (isSelected) CoralPrimary else TextPrimary,
-                                        fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium
+                    val maxStdMsps = ((uiState.deviceInfo?.maxFrequencyHz ?: 200_000_000L) / 1_000_000L).toInt()
+                    val maxBlastMsps = ((uiState.deviceInfo?.blastFrequencyHz ?: 400_000_000L) / 1_000_000L).toInt()
+                    uiState.availableSampleRatesMsps
+                        .filter { it <= maxOf(maxStdMsps, maxBlastMsps) }
+                        .forEach { rate ->
+                            val isSelected = rate == uiState.sampleRateMsps
+                            val label = if (rate > maxStdMsps) "$rate MS/s (Blast)" else "$rate MS/s"
+                            DropdownMenuItem(
+                                text = {
+                                    Text(
+                                        text = label,
+                                        style = MonoStyles.readout.copy(
+                                            color = if (isSelected) CoralPrimary else TextPrimary,
+                                            fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium
+                                        )
                                     )
-                                )
-                            },
-                            onClick = { onSelectSampleRate(rate) }
-                        )
-                    }
+                                },
+                                onClick = { onSelectSampleRate(rate) }
+                            )
+                        }
                 }
             }
         }

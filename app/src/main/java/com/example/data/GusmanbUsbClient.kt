@@ -412,7 +412,7 @@ class GusmanbUsbClient(private val context: Context) {
                 name = if (isPico2) "Pico 2 (RP2350)" else (connectedDeviceName() ?: "Pico Logic Analyzer"),
                 firmwareVersion = line,
                 protocolMajorVersion = major,
-                maxFrequencyHz = if (isPico2) 120_000_000L else 100_000_000L,
+                maxFrequencyHz = if (isPico2) 200_000_000L else 100_000_000L,
                 blastFrequencyHz = if (isPico2) 400_000_000L else 200_000_000L,
                 channelCount = 24,
                 maxSamples8Ch = CaptureMode.MODE_8CH.maxSamples,
@@ -491,10 +491,11 @@ class GusmanbUsbClient(private val context: Context) {
             val ack = readAsciiLineLocked(timeoutMs = CMD_READ_TIMEOUT_MS * 2)
             DiagnosticLogger.i(LOG_PROTO, "RX CAPTURE_ACK: \"$ack\"")
             if (ack.contains("ERROR", ignoreCase = true) || ack.isBlank()) {
-                val detail = if (ack.isBlank()) {
-                    "Timeout waiting for CAPTURE_STARTED ack (fw=$lastFirmwareVersion)"
-                } else {
-                    "Firmware \"$lastFirmwareVersion\" rejected capture: $ack"
+                val detail = when {
+                    ack.isBlank() -> "Timeout waiting for CAPTURE_STARTED ack (fw=$lastFirmwareVersion)"
+                    sampleRateHz > 120_000_000L ->
+                        "Firmware \"$lastFirmwareVersion\" rejected ${sampleRateHz / 1_000_000} MS/s ($ack). Verify Pico 2 firmware supports 200/400 MHz OC or try 120 MS/s."
+                    else -> "Firmware \"$lastFirmwareVersion\" rejected capture: $ack"
                 }
                 return@withContext Result.failure(IllegalStateException(detail))
             }

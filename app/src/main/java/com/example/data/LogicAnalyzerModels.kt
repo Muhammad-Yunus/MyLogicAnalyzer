@@ -317,7 +317,7 @@ data class LogicAnalyzerUiState(
     val isLiveStreaming: Boolean = false,
     val autoTrigger: Boolean = false,
     val sampleRateMsps: Int = 100,
-    val availableSampleRatesMsps: List<Int> = listOf(1, 5, 10, 20, 25, 50, 100, 120),
+    val availableSampleRatesMsps: List<Int> = listOf(1, 5, 10, 20, 25, 50, 100, 120, 150, 200, 250, 400),
     val deviceInfo: DeviceInfo? = null,
     val allChannels: List<LogicChannelMeta> = CaptureBuffer.allChannels24(),
     val captureBuffer: CaptureBuffer = CaptureBuffer.empty(),
