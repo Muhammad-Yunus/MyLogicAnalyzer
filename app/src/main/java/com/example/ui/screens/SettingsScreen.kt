@@ -235,6 +235,10 @@ fun SettingsScreen(
                                 style = MonoStyles.tableValue.copy(color = if (ch.enabled) ch.color else TextMuted)
                             )
                             Text(
+                                text = "(${ch.gpioLabel})",
+                                style = MonoStyles.readoutSmall.copy(fontSize = 10.sp, color = TextMuted)
+                            )
+                            Text(
                                 text = ch.alias,
                                 color = if (ch.enabled) TextPrimary else TextMuted,
                                 fontFamily = InterFontFamily,
@@ -462,7 +466,7 @@ fun SettingsScreen(
             title = {
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     Box(modifier = Modifier.size(12.dp).background(ch.color, CircleShape))
-                    Text("Rename ${ch.pinLabel} (CH${ch.bitIndex})", fontFamily = InterFontFamily, fontWeight = FontWeight.Bold, fontSize = 17.sp)
+                    Text("Rename ${ch.pinLabel} (${ch.gpioLabel})", fontFamily = InterFontFamily, fontWeight = FontWeight.Bold, fontSize = 17.sp)
                 }
             },
             text = {
@@ -506,7 +510,7 @@ fun SettingsScreen(
             dismissButton = {
                 Row {
                     TextButton(onClick = {
-                        onRenameChannel(ch.id, "CH${ch.bitIndex}")
+                        onRenameChannel(ch.id, "D${ch.bitIndex}")
                         editingChannel = null
                     }) {
                         Text("Reset", color = TextMuted, fontFamily = InterFontFamily)

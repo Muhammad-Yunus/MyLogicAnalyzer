@@ -197,7 +197,7 @@ fun WaveformScreen(
                 ) {
                     val triggerLabel = if (trig.mode == com.example.data.TriggerMode.EDGE) {
                         val ch = uiState.channelById(trig.edgeChannelId)
-                        val pinText = ch?.let { "${it.pinLabel}(${it.alias})" } ?: "GP${trig.edgeChannelId}"
+                        val pinText = ch?.let { "${it.pinLabel}(${it.alias})" } ?: com.example.data.CaptureBuffer.gpioToChannelLabel(trig.edgeChannelId)
                         "$pinText ${trig.edgeType.symbol} Edge"
                     } else {
                         val setBits = trig.patternBits.count { (id, bit) ->

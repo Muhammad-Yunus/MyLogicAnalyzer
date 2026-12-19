@@ -64,6 +64,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.R
+import com.example.data.CaptureBuffer
 import com.example.data.DecodedPacket
 import com.example.data.LogicAnalyzerUiState
 import com.example.data.LogicChannelMeta
@@ -268,7 +269,7 @@ fun ProtocolDecoderScreen(
                                 text = if (buffer.isEmpty) {
                                     "Connect Pico 2 via USB OTG and tap RUN CAPTURE."
                                 } else {
-                                    "Check SCL (GP${i2c.sclChannelId}) / SDA (GP${i2c.sdaChannelId}) wiring and sample rate."
+                                    "Check SCL (${CaptureBuffer.gpioToChannelLabel(i2c.sclChannelId)}) / SDA (${CaptureBuffer.gpioToChannelLabel(i2c.sdaChannelId)}) wiring and sample rate."
                                 },
                                 color = TextSecondary,
                                 fontFamily = InterFontFamily,
@@ -304,7 +305,7 @@ fun ProtocolDecoderScreen(
                     ) {
                         Column(modifier = Modifier.weight(1f)) {
                             Text("UART Decoder (8N1)", color = if (uart.enabled) TextPrimary else TextMuted, fontFamily = InterFontFamily, fontWeight = FontWeight.SemiBold, fontSize = 15.sp)
-                            Text(if (uart.enabled) "${uart.baudRate} bps on GP${uart.rxChannelId}" else "Disabled", color = TextSecondary, fontFamily = InterFontFamily, fontSize = 12.sp)
+                            Text(if (uart.enabled) "${uart.baudRate} bps on ${CaptureBuffer.gpioToChannelLabel(uart.rxChannelId)}" else "Disabled", color = TextSecondary, fontFamily = InterFontFamily, fontSize = 12.sp)
                         }
                         Switch(
                             checked = uart.enabled,
@@ -347,7 +348,7 @@ fun ProtocolDecoderScreen(
                             text = if (uartData != null) {
                                 "ASCII: \"${uartData.asciiText}\" ${uartData.hexPreview} (${uartData.byteCount} B)"
                             } else {
-                                "No valid 8N1 UART frames decoded on GP${uart.rxChannelId}"
+                                "No valid 8N1 UART frames decoded on ${CaptureBuffer.gpioToChannelLabel(uart.rxChannelId)}"
                             },
                             style = MonoStyles.tableValue.copy(fontSize = 12.sp, color = TextSecondary),
                             maxLines = 2,
@@ -372,7 +373,7 @@ fun ProtocolDecoderScreen(
                     ) {
                         Column(modifier = Modifier.weight(1f)) {
                             Text("SPI Decoder (Mode 0 MSB)", color = if (spi.enabled) TextPrimary else TextMuted, fontFamily = InterFontFamily, fontWeight = FontWeight.SemiBold, fontSize = 15.sp)
-                            Text(if (spi.enabled) "SCK GP${spi.sckChannelId} • MOSI GP${spi.mosiChannelId}" else "Disabled", color = TextSecondary, fontFamily = InterFontFamily, fontSize = 12.sp)
+                            Text(if (spi.enabled) "SCK ${CaptureBuffer.gpioToChannelLabel(spi.sckChannelId)} • MOSI ${CaptureBuffer.gpioToChannelLabel(spi.mosiChannelId)}" else "Disabled", color = TextSecondary, fontFamily = InterFontFamily, fontSize = 12.sp)
                         }
                         Switch(
                             checked = spi.enabled,
@@ -440,7 +441,7 @@ fun ProtocolDecoderScreen(
                                 text = if (spiData != null) {
                                     "MOSI: ${spiData.hexPreview} (${spiData.byteCount} B)"
                                 } else {
-                                    "No SPI clock edges detected on GP${spi.sckChannelId}"
+                                    "No SPI clock edges detected on ${CaptureBuffer.gpioToChannelLabel(spi.sckChannelId)}"
                                 },
                                 style = MonoStyles.tableValue.copy(fontSize = 12.sp, color = TextSecondary),
                                 maxLines = 2,
@@ -553,7 +554,7 @@ private fun ProbeAssignChip(
     val selectedCh = channels.firstOrNull { it.id == selectedId }
     val displayText = when {
         selectedCh != null -> "$roleLabel: ${selectedCh.pinLabel} (${selectedCh.alias})"
-        selectedId != null -> "$roleLabel: GP$selectedId"
+        selectedId != null -> "$roleLabel: ${CaptureBuffer.gpioToChannelLabel(selectedId)}"
         else -> "$roleLabel: Off"
     }
 
@@ -611,7 +612,7 @@ private fun ProbeAssignChip(
                         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             Box(modifier = Modifier.size(8.dp).background(ch.color, CircleShape))
                             Text(
-                                text = "${ch.pinLabel} — ${ch.alias}",
+                                text = "${ch.pinLabel} (${ch.gpioLabel}) — ${ch.alias}",
                                 style = MonoStyles.readout.copy(
                                     color = if (isSelected) ch.color else TextPrimary,
                                     fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Normal

@@ -210,7 +210,10 @@ fun TriggerConfigScreen(
         ) {
             Column(modifier = Modifier.padding(16.dp)) {
                 Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                    Text("Edge Channel & Polarity", color = TextPrimary, fontFamily = InterFontFamily, fontWeight = FontWeight.SemiBold, fontSize = 15.sp)
+                    Column {
+                        Text("Edge Channel & Polarity", color = TextPrimary, fontFamily = InterFontFamily, fontWeight = FontWeight.SemiBold, fontSize = 15.sp)
+                        Text("${modeChannels.first().pinLabel}–${modeChannels.last().pinLabel} mapped to ${modeChannels.first().gpioLabel}–${modeChannels.last().gpioLabel}", color = TextMuted, fontFamily = InterFontFamily, fontSize = 10.5.sp)
+                    }
                     if (trig.mode == TriggerMode.EDGE) {
                         Text("ACTIVE", style = MonoStyles.readoutSmall.copy(color = CoralPrimary, fontSize = 10.sp, fontWeight = FontWeight.Bold))
                     }

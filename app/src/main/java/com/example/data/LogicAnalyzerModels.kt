@@ -75,12 +75,15 @@ enum class BubbleKind {
  */
 data class LogicChannelMeta(
     val id: Int,          // Physical GPIO pin number on RP2350 (2..22, 26..28)
-    val bitIndex: Int,    // Bit index inside packedSamples Int (0..23)
-    val pinLabel: String, // e.g., "GP2"
+    val bitIndex: Int,    // Logical channel index (0..23) & bit index in packedSamples
+    val pinLabel: String, // Logical channel name: "CH0".."CH23"
     val alias: String,    // User-editable label, e.g., "SCL"
     val color: Color,
     val enabled: Boolean = true
-)
+) {
+    /** Physical Raspberry Pi Pico 2 GPIO pin mapped by gusmanb firmware `pinMap[]`. */
+    val gpioLabel: String get() = "GP$id"
+}
 
 data class I2cConfig(
     val enabled: Boolean = true,
@@ -110,9 +113,9 @@ data class ProtocolConfig(
 ) {
     fun summarySubtitle(): String {
         val parts = buildList {
-            if (i2c.enabled) add("I2C (GP${i2c.sclChannelId}/GP${i2c.sdaChannelId})")
-            if (uart.enabled) add("UART (GP${uart.rxChannelId})")
-            if (spi.enabled) add("SPI (GP${spi.sckChannelId}/GP${spi.mosiChannelId})")
+            if (i2c.enabled) add("I2C (${CaptureBuffer.gpioToChannelLabel(i2c.sclChannelId)}/${CaptureBuffer.gpioToChannelLabel(i2c.sdaChannelId)})")
+            if (uart.enabled) add("UART (${CaptureBuffer.gpioToChannelLabel(uart.rxChannelId)})")
+            if (spi.enabled) add("SPI (${CaptureBuffer.gpioToChannelLabel(spi.sckChannelId)}/${CaptureBuffer.gpioToChannelLabel(spi.mosiChannelId)})")
         }
         return if (parts.isEmpty()) "All protocol decoders disabled" else parts.joinToString(" • ")
     }
@@ -213,6 +216,13 @@ class CaptureBuffer(
             Color(0xFFFBBF24)  // Gold
         )
 
+        fun gpioToChannelIndex(gpioPin: Int): Int {
+            val idx = PICO2_PIN_MAP.indexOf(gpioPin)
+            return if (idx >= 0) idx else 0
+        }
+
+        fun gpioToChannelLabel(gpioPin: Int): String = "CH${gpioToChannelIndex(gpioPin)}"
+
         fun allChannels24(): List<LogicChannelMeta> = PICO2_PIN_MAP.mapIndexed { idx, gpio ->
             val defaultAlias = when (gpio) {
                 2 -> "SCL"
@@ -220,12 +230,12 @@ class CaptureBuffer(
                 4 -> "UART RX"
                 5 -> "SPI SCK"
                 6 -> "SPI MOSI"
-                else -> "CH$idx"
+                else -> "D$idx"
             }
             LogicChannelMeta(
                 id = gpio,
                 bitIndex = idx,
-                pinLabel = "GP$gpio",
+                pinLabel = "CH$idx",
                 alias = defaultAlias,
                 color = CHANNEL_PALETTE[idx % CHANNEL_PALETTE.size],
                 enabled = idx < 8 // All 8 channels in default MODE_8CH start enabled

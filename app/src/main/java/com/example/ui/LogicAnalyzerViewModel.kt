@@ -406,7 +406,7 @@ class LogicAnalyzerViewModel(application: Application) : AndroidViewModel(applic
             val current = state.triggerConfig.patternBits.toMutableMap()
             val prev = current[pinId] ?: PatternBit.DONT_CARE
             current[pinId] = prev.next()
-            DiagnosticLogger.d("CFG", "Pattern bit GP$pinId -> ${current[pinId]?.symbol}")
+            DiagnosticLogger.d("CFG", "Pattern bit ${CaptureBuffer.gpioToChannelLabel(pinId)}(GP$pinId) -> ${current[pinId]?.symbol}")
             state.copy(
                 triggerConfig = state.triggerConfig.copy(
                     mode = if (state.triggerConfig.mode == TriggerMode.EDGE) TriggerMode.PATTERN_COMPLEX else state.triggerConfig.mode,
@@ -431,7 +431,7 @@ class LogicAnalyzerViewModel(application: Application) : AndroidViewModel(applic
     }
 
     fun updateEdgeChannel(pinId: Int) {
-        DiagnosticLogger.i("CFG", "Edge trigger pin -> GP$pinId")
+        DiagnosticLogger.i("CFG", "Edge trigger -> ${CaptureBuffer.gpioToChannelLabel(pinId)}(GP$pinId)")
         _uiState.update { it.copy(triggerConfig = it.triggerConfig.copy(edgeChannelId = pinId)) }
     }
 
@@ -516,14 +516,14 @@ class LogicAnalyzerViewModel(application: Application) : AndroidViewModel(applic
         _uiState.update { state ->
             val updatedAll = state.allChannels.map { ch ->
                 if (ch.id == pinId) {
-                    val fallback = "CH${ch.bitIndex}"
+                    val fallback = "D${ch.bitIndex}"
                     ch.copy(alias = cleaned.ifBlank { fallback })
                 } else {
                     ch
                 }
             }
             val syncedBuffer = syncBufferChannelMeta(state.captureBuffer, updatedAll, state.triggerConfig.captureMode)
-            DiagnosticLogger.i("CFG", "Renamed GP$pinId -> \"${cleaned.ifBlank { "default" }}\"")
+            DiagnosticLogger.i("CFG", "Renamed ${CaptureBuffer.gpioToChannelLabel(pinId)}(GP$pinId) -> \"${cleaned.ifBlank { "default" }}\"")
             state.copy(allChannels = updatedAll, captureBuffer = syncedBuffer)
         }
         val buf = _uiState.value.captureBuffer
@@ -610,7 +610,10 @@ class LogicAnalyzerViewModel(application: Application) : AndroidViewModel(applic
                 )
             )
         }
-        DiagnosticLogger.i("CFG", "I2C: enabled=$enabled SCL=GP$sclChannelId SDA=GP$sdaChannelId ${clockKhz}kHz")
+        DiagnosticLogger.i(
+            "CFG",
+            "I2C: enabled=$enabled SCL=${CaptureBuffer.gpioToChannelLabel(sclChannelId)}(GP$sclChannelId) SDA=${CaptureBuffer.gpioToChannelLabel(sdaChannelId)}(GP$sdaChannelId) ${clockKhz}kHz"
+        )
     }
 
     fun updateUartConfig(
@@ -627,7 +630,10 @@ class LogicAnalyzerViewModel(application: Application) : AndroidViewModel(applic
                 )
             )
         }
-        DiagnosticLogger.i("CFG", "UART: enabled=$enabled RX=GP$rxChannelId ${baudRate}bps")
+        DiagnosticLogger.i(
+            "CFG",
+            "UART: enabled=$enabled RX=${CaptureBuffer.gpioToChannelLabel(rxChannelId)}(GP$rxChannelId) ${baudRate}bps"
+        )
     }
 
     fun updateSpiConfig(
@@ -648,7 +654,12 @@ class LogicAnalyzerViewModel(application: Application) : AndroidViewModel(applic
                 )
             )
         }
-        DiagnosticLogger.i("CFG", "SPI: enabled=$enabled SCK=GP$sckChannelId MOSI=GP$mosiChannelId MISO=${misoChannelId?.let { "GP$it" } ?: "off"} CS=${csChannelId?.let { "GP$it" } ?: "off"}")
+        val misoText = misoChannelId?.let { "${CaptureBuffer.gpioToChannelLabel(it)}(GP$it)" } ?: "off"
+        val csText = csChannelId?.let { "${CaptureBuffer.gpioToChannelLabel(it)}(GP$it)" } ?: "off"
+        DiagnosticLogger.i(
+            "CFG",
+            "SPI: enabled=$enabled SCK=${CaptureBuffer.gpioToChannelLabel(sckChannelId)}(GP$sckChannelId) MOSI=${CaptureBuffer.gpioToChannelLabel(mosiChannelId)}(GP$mosiChannelId) MISO=$misoText CS=$csText"
+        )
     }
 
     private fun updateProtocolConfig(transform: (ProtocolConfig) -> ProtocolConfig) {
