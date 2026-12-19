@@ -1,0 +1,6 @@
+{
+  "name": "My Logic Analyzer",
+  "description": "Mobile host client for the Raspberry Pi Pico 2 (RP2350) Logic Analyzer running gusmanb/logicanalyzer firmware via USB OTG.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

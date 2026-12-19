@@ -1,0 +1,31 @@
+<resources>
+    <string name="app_name">My Logic Analyzer</string>
+    <string name="subtitle_pico_connected">Pico 2 • USB OTG Connected</string>
+    <string name="subtitle_pico_demo">Pico 2 • Demo Capture Active</string>
+    <string name="subtitle_pico_disconnected">No USB Device • Tap to Scan</string>
+    <string name="badge_connected">Connected</string>
+    <string name="badge_demo">Demo</string>
+    <string name="badge_offline">Offline</string>
+    <string name="action_run_capture">RUN CAPTURE</string>
+    <string name="action_stop">STOP</string>
+    <string name="action_auto">Auto</string>
+    <string name="title_protocol_decoder">Protocol Decoder</string>
+    <string name="subtitle_protocol_decoder">I2C • SPI • UART (GP2–GP6)</string>
+    <string name="title_trigger_config">Trigger Config</string>
+    <string name="subtitle_trigger_config">RP2350 Edge • Pattern • Blast</string>
+    <string name="title_settings">Settings &amp; Export</string>
+    <string name="subtitle_settings">Hardware • Channels • Files</string>
+    <string name="nav_waveform">Waveform</string>
+    <string name="nav_decoder">Decoder</string>
+    <string name="nav_trigger">Trigger</string>
+    <string name="nav_settings">Settings</string>
+    <string name="cd_battery_status">Device power and link status</string>
+    <string name="cd_live_stream_toggle">Toggle live capture stream</string>
+    <string name="cd_waveform_minimap">Waveform overview mini-map showing active viewport</string>
+    <string name="cd_waveform_canvas">Interactive multi-channel logic analyzer waveform view</string>
+    <string name="cd_cursor_one">Measurement cursor 1</string>
+    <string name="cd_cursor_two">Measurement cursor 2</string>
+    <string name="cd_sample_rate_dropdown">Select sample rate</string>
+    <string name="cd_trigger_summary">Open trigger configuration</string>
+    <string name="cd_buffer_progress">Capture buffer utilization</string>
+</resources>
