@@ -93,6 +93,15 @@ import kotlin.math.abs
 private enum class DragTarget { NONE, CURSOR_1, CURSOR_2, PAN }
 
 /**
+ * Represents a single enabled protocol decoder track rendered inline inside the waveform plot.
+ */
+data class DecoderTrack(
+    val label: String,
+    val accentColor: Color,
+    val bubbles: List<I2cBubble>
+)
+
+/**
  * High-performance O(screenPixels) waveform viewport consuming pre-decimated pixel envelopes.
  * Displays an honest hardware waiting state when no real Pico 2 capture is loaded.
  */
@@ -111,7 +120,7 @@ fun WaveformViewportCanvas(
     onMoveCursor2: (Float) -> Unit,
     onDoubleTapReset: () -> Unit,
     onScanUsb: () -> Unit,
-    showI2cTrack: Boolean = true,
+    decoderTracks: List<DecoderTrack> = emptyList(),
     modifier: Modifier = Modifier
 ) {
     val textMeasurer = rememberTextMeasurer()
@@ -130,7 +139,8 @@ fun WaveformViewportCanvas(
     val latestOnReset by rememberUpdatedState(onDoubleTapReset)
 
     val visibleChannels = captureBuffer.channels.filter { it.enabled }
-    val splitIndex = if (showI2cTrack && visibleChannels.size >= 2) 2 else visibleChannels.size
+    val hasDecoderTracks = decoderTracks.isNotEmpty()
+    val splitIndex = if (hasDecoderTracks && visibleChannels.size >= 2) 2 else visibleChannels.size
     val topChannels = visibleChannels.take(splitIndex)
     val bottomChannels = visibleChannels.drop(splitIndex)
     val traceMap = decimatedTraces.associateBy { it.channel.id }
@@ -158,19 +168,20 @@ fun WaveformViewportCanvas(
                     topChannels.forEach { ch ->
                         ChannelLabelCell(ch.pinLabel, ch.alias, ch.color, Modifier.weight(1f))
                     }
-                    if (showI2cTrack) {
+                    decoderTracks.forEach { track ->
                         Box(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .weight(0.72f),
+                                .weight(0.68f),
                             contentAlignment = Alignment.CenterEnd
                         ) {
                             Text(
-                                text = "I2C",
-                                color = ChannelCyan,
+                                text = track.label,
+                                color = track.accentColor,
                                 fontFamily = InterFontFamily,
                                 fontWeight = FontWeight.SemiBold,
-                                fontSize = 12.sp,
+                                fontSize = 11.5.sp,
+                                maxLines = 1,
                                 modifier = Modifier.padding(end = 8.dp)
                             )
                         }
@@ -283,8 +294,8 @@ fun WaveformViewportCanvas(
                         t += stepUs
                     }
 
-                    val i2cWeight = if (showI2cTrack) 0.72f else 0f
-                    val totalWeight = (topChannels.size + i2cWeight + bottomChannels.size).coerceAtLeast(1f)
+                    val decoderWeightEach = 0.68f
+                    val totalWeight = (topChannels.size + decoderTracks.size * decoderWeightEach + bottomChannels.size).coerceAtLeast(1f)
                     var curY = topPx
 
                     clipRect(0f, topPx, w, plotBottom) {
@@ -295,13 +306,40 @@ fun WaveformViewportCanvas(
                             drawLine(GridLineMinor, Offset(0f, curY), Offset(w, curY), 0.6.dp.toPx())
                         }
 
-                        if (showI2cTrack) {
-                            val decoderH = plotHeight * (i2cWeight / totalWeight)
-                            if (captureBuffer.i2cBubbles.isNotEmpty()) {
-                                drawI2cDecoderTrack(captureBuffer.i2cBubbles, ::usToX, curY, decoderH, w, textMeasurer)
+                        decoderTracks.forEach { track ->
+                            val decoderH = plotHeight * (decoderWeightEach / totalWeight)
+                            if (track.bubbles.isNotEmpty()) {
+                                drawProtocolDecoderTrack(
+                                    track = track,
+                                    usToX = ::usToX,
+                                    rowTop = curY,
+                                    rowHeight = decoderH,
+                                    canvasWidth = w,
+                                    textMeasurer = textMeasurer
+                                )
                             } else {
                                 val midY = curY + decoderH * 0.5f
-                                drawLine(GridLineMajor, Offset(0f, midY), Offset(w, midY), 0.8.dp.toPx())
+                                drawLine(track.accentColor.copy(alpha = 0.25f), Offset(0f, midY), Offset(w, midY), 0.8.dp.toPx())
+                                if (!captureBuffer.isEmpty) {
+                                    val emptyLayout = textMeasurer.measure(
+                                        "no frames",
+                                        TextStyle(
+                                            fontFamily = JetBrainsMonoFamily,
+                                            fontSize = 8.5.sp,
+                                            color = TextMuted
+                                        ),
+                                        maxLines = 1
+                                    )
+                                    val ex = ((w - emptyLayout.size.width) * 0.5f).coerceAtLeast(8.dp.toPx())
+                                    val ey = midY - emptyLayout.size.height * 0.5f
+                                    drawRoundRect(
+                                        SurfaceSunken,
+                                        Offset(ex - 4.dp.toPx(), ey - 1.dp.toPx()),
+                                        Size(emptyLayout.size.width + 8.dp.toPx(), emptyLayout.size.height + 2.dp.toPx()),
+                                        CornerRadius(3.dp.toPx())
+                                    )
+                                    drawText(emptyLayout, topLeft = Offset(ex, ey))
+                                }
                             }
                             curY += decoderH
                             drawLine(GridLineMinor, Offset(0f, curY), Offset(w, curY), 0.6.dp.toPx())
@@ -507,8 +545,8 @@ private fun DrawScope.drawDecimatedTrace(
     }
 }
 
-private fun DrawScope.drawI2cDecoderTrack(
-    bubbles: List<I2cBubble>,
+private fun DrawScope.drawProtocolDecoderTrack(
+    track: DecoderTrack,
     usToX: (Float) -> Float,
     rowTop: Float,
     rowHeight: Float,
@@ -519,19 +557,28 @@ private fun DrawScope.drawI2cDecoderTrack(
     val pillH = (rowHeight * 0.68f).coerceIn(17.dp.toPx(), 24.dp.toPx())
     val pillTop = midY - pillH * 0.5f
     val corner = 4.5.dp.toPx()
-    drawLine(ChannelCyan.copy(alpha = 0.35f), Offset(0f, midY), Offset(canvasWidth, midY), 1.dp.toPx())
+    val isI2c = track.label.equals("I2C", ignoreCase = true)
+    drawLine(track.accentColor.copy(alpha = 0.35f), Offset(0f, midY), Offset(canvasWidth, midY), 1.dp.toPx())
 
-    bubbles.forEach { bubble ->
+    track.bubbles.forEach { bubble ->
         val x1 = usToX(bubble.startUs)
         val x2 = usToX(bubble.endUs)
         if (x2 < -10f || x1 > canvasWidth + 10f) return@forEach
         val bw = (x2 - x1).coerceAtLeast(18.dp.toPx())
-        val (bg, border, textColor) = when (bubble.kind) {
-            BubbleKind.START_STOP -> Triple(PillSlateBg, PillCyanBorder.copy(alpha = 0.7f), ChannelCyan)
-            BubbleKind.ADDRESS -> Triple(PillCyanBg, PillCyanBorder, TextPrimary)
-            BubbleKind.DATA -> Triple(PillAmberBg, PillAmberBorder, Color(0xFFFDE68A))
-            BubbleKind.ACK -> Triple(PillGreenBg, PillGreenBorder.copy(alpha = 0.85f), Color(0xFFA7F3D0))
-            BubbleKind.NACK -> Triple(Color(0x28FF5252), StopRed.copy(alpha = 0.9f), Color(0xFFFFB4B4))
+        val (bg, border, textColor) = if (isI2c) {
+            when (bubble.kind) {
+                BubbleKind.START_STOP -> Triple(PillSlateBg, PillCyanBorder.copy(alpha = 0.7f), ChannelCyan)
+                BubbleKind.ADDRESS -> Triple(PillCyanBg, PillCyanBorder, TextPrimary)
+                BubbleKind.DATA -> Triple(PillAmberBg, PillAmberBorder, Color(0xFFFDE68A))
+                BubbleKind.ACK -> Triple(PillGreenBg, PillGreenBorder.copy(alpha = 0.85f), Color(0xFFA7F3D0))
+                BubbleKind.NACK -> Triple(Color(0x28FF5252), StopRed.copy(alpha = 0.9f), Color(0xFFFFB4B4))
+            }
+        } else {
+            Triple(
+                track.accentColor.copy(alpha = 0.16f),
+                track.accentColor.copy(alpha = 0.78f),
+                TextPrimary
+            )
         }
         drawRoundRect(bg, Offset(x1, pillTop), Size(bw, pillH), CornerRadius(corner))
         drawRoundRect(border, Offset(x1, pillTop), Size(bw, pillH), CornerRadius(corner), style = Stroke(0.9.dp.toPx()))

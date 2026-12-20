@@ -447,14 +447,28 @@ class GusmanbUsbClient(private val context: Context) {
             }
 
             val mode = triggerConfig.captureMode
-            val loops = triggerConfig.loopCount.coerceIn(0, 255)
+            val isBlastRate = sampleRateHz > 200_000_000L
+            if (isBlastRate && triggerConfig.mode != TriggerMode.EDGE) {
+                val msg = "Blast mode (${sampleRateHz / 1_000_000} MS/s) supports Edge trigger only — switch Trigger Mode to Edge or lower rate to ≤ 200 MS/s."
+                DiagnosticLogger.w(LOG_PROTO, "Blast validation failed: $msg")
+                return@withContext Result.failure(IllegalArgumentException(msg))
+            }
+            val loops = if (isBlastRate) 0 else triggerConfig.loopCount.coerceIn(0, 255)
             // Keep pre + post * (loopCount + 1) strictly below hardware maxSamples
             val maxSingleTotal = ((mode.maxSamples - 1) / (loops + 1)).coerceAtLeast(514)
             val requestedTotal = triggerConfig.totalSamples.coerceIn(514, maxSingleTotal)
-            val preSamples = ((requestedTotal.toLong() * triggerConfig.preTriggerPercent) / 100L)
-                .toInt()
-                .coerceIn(2, requestedTotal - 512)
-            val postSamples = (requestedTotal - preSamples).coerceAtLeast(512)
+            val preSamples = if (isBlastRate) {
+                0
+            } else {
+                ((requestedTotal.toLong() * triggerConfig.preTriggerPercent) / 100L)
+                    .toInt()
+                    .coerceIn(2, requestedTotal - 512)
+            }
+            val postSamples = if (isBlastRate) {
+                requestedTotal.coerceAtLeast(512)
+            } else {
+                (requestedTotal - preSamples).coerceAtLeast(512)
+            }
 
             // Guard JVM heap before allocating IntArray
             val estimatedIntBytes = (preSamples + postSamples * (loops + 1)).toLong() * 4L
@@ -487,6 +501,13 @@ class GusmanbUsbClient(private val context: Context) {
                 DiagnosticLogger.w(LOG_PROTO, trigSummary.warningMessage)
             }
 
+            if (!isBlastRate && sampleRateHz > 120_000_000L && triggerConfig.mode == TriggerMode.PATTERN_COMPLEX) {
+                DiagnosticLogger.w(
+                    LOG_PROTO,
+                    "Complex Pattern trigger at ${sampleRateHz / 1_000_000} MS/s may be rejected by RP2350 firmware — prefer Fast (5-bit) or Edge trigger."
+                )
+            }
+
             val requestPayload = buildCaptureRequestPayload(
                 sampleRateHz = sampleRateHz,
                 preSamples = preSamples,
@@ -494,13 +515,15 @@ class GusmanbUsbClient(private val context: Context) {
                 triggerConfig = triggerConfig,
                 channels = channels,
                 mode = mode,
-                firmwareMajorVersion = firmwareMajorVersion
+                firmwareMajorVersion = firmwareMajorVersion,
+                loopCountOverride = loops
             )
             val frame = buildEscapedFrame(requestPayload)
             val fwChannels = channels.joinToString(",") { "CH${gpioToFirmwareChannel(it.id)}(GP${it.id})" }
+            val blastPrefix = if (isBlastRate) "[BLAST] " else ""
             DiagnosticLogger.i(
                 LOG_PROTO,
-                "TX CAPTURE_REQUEST: fw=\"$lastFirmwareVersion\"(v$firmwareMajorVersion) mode=${mode.name} freq=${sampleRateHz}Hz pre=$preSamples post=$postSamples loop=$loops ${trigSummary.logDetail} [$fwChannels]",
+                "${blastPrefix}TX CAPTURE_REQUEST: fw=\"$lastFirmwareVersion\"(v$firmwareMajorVersion) mode=${mode.name} freq=${sampleRateHz}Hz pre=$preSamples post=$postSamples loop=$loops ${trigSummary.logDetail} [$fwChannels]",
                 "payload=${requestPayload.size}B frame=${frame.size}B hex=${DiagnosticLogger.hexPreview(frame, maxBytes = frame.size)}"
             )
 
@@ -808,7 +831,8 @@ class GusmanbUsbClient(private val context: Context) {
         triggerConfig: TriggerConfig,
         channels: List<LogicChannelMeta>,
         mode: CaptureMode,
-        firmwareMajorVersion: Int
+        firmwareMajorVersion: Int,
+        loopCountOverride: Int = triggerConfig.loopCount
     ): ByteArray {
         val out = ByteArrayOutputStream(49)
         out.write(CMD_CAPTURE_REQUEST)
@@ -879,12 +903,13 @@ class GusmanbUsbClient(private val context: Context) {
         writeIntLE(out, preSamples)                                          // +36..39 preSamples
         writeIntLE(out, postSamples)                                         // +40..43 postSamples
 
-        val loops = triggerConfig.loopCount.coerceIn(0, 255)
+        val isBlast = sampleRateHz > 200_000_000L
+        val loops = if (isBlast) 0 else loopCountOverride.coerceIn(0, 255)
         if (firmwareMajorVersion >= 5) {
             out.write(loops) // +44 loopCount
         }
         if (firmwareMajorVersion >= 6) {
-            out.write(if (loops > 0) 1 else 0) // +45 measureBursts
+            out.write(if (!isBlast && loops > 0) 1 else 0) // +45 measureBursts
         }
         out.write(mode.wireValue and 0xFF) // +44 (v4) / +45 (v5) / +46 (v6) captureMode
 

@@ -4,6 +4,11 @@ import java.util.Locale
 
 data class DecodedResult(
     val i2cBubbles: List<I2cBubble>,
+    val uartBubbles: List<I2cBubble>,
+    val spiBubbles: List<I2cBubble>,
+    val i2cPackets: List<DecodedPacket>,
+    val uartPackets: List<DecodedPacket>,
+    val spiPackets: List<DecodedPacket>,
     val packets: List<DecodedPacket>,
     val uartPreview: UartPreview?,
     val spiPreview: SpiPreview?
@@ -19,8 +24,8 @@ object ProtocolDecoderEngine {
     private const val LOG_TAG = "DECODE"
     private const val MAX_PACKETS = 250
     private const val MAX_BUBBLES = 300
-    private const val MAX_UART_BYTES = 128
-    private const val MAX_SPI_BYTES = 128
+    private const val MAX_UART_BYTES = 250
+    private const val MAX_SPI_BYTES = 250
 
     fun decodeAll(
         packedSamples: IntArray,
@@ -29,13 +34,21 @@ object ProtocolDecoderEngine {
         protocolConfig: ProtocolConfig
     ): DecodedResult {
         if (packedSamples.isEmpty() || sampleRateHz <= 0L) {
-            return DecodedResult(emptyList(), emptyList(), null, null)
+            return DecodedResult(
+                emptyList(), emptyList(), emptyList(),
+                emptyList(), emptyList(), emptyList(),
+                emptyList(), null, null
+            )
         }
         val startNanos = System.nanoTime()
         val usPerSample = 1_000_000f / sampleRateHz.toFloat()
 
-        val bubbles = ArrayList<I2cBubble>(64)
-        val packets = ArrayList<DecodedPacket>(64)
+        val i2cBubbles = ArrayList<I2cBubble>(64)
+        val i2cPackets = ArrayList<DecodedPacket>(64)
+        val uartBubbles = ArrayList<I2cBubble>(64)
+        val uartPackets = ArrayList<DecodedPacket>(64)
+        val spiBubbles = ArrayList<I2cBubble>(64)
+        val spiPackets = ArrayList<DecodedPacket>(64)
 
         // I2C Decoder — strictly uses user's enabled flag and assigned SCL/SDA probes
         val i2cCfg = protocolConfig.i2c
@@ -48,8 +61,8 @@ object ProtocolDecoderEngine {
                     sclMask = 1 shl sclCh.bitIndex,
                     sdaMask = 1 shl sdaCh.bitIndex,
                     usPerSample = usPerSample,
-                    outBubbles = bubbles,
-                    outPackets = packets
+                    outBubbles = i2cBubbles,
+                    outPackets = i2cPackets
                 )
             }
         }
@@ -64,7 +77,10 @@ object ProtocolDecoderEngine {
                     uartMask = 1 shl uartCh.bitIndex,
                     pinLabel = uartCh.pinLabel,
                     sampleRateHz = sampleRateHz,
-                    baudRate = uartCfg.baudRate
+                    usPerSample = usPerSample,
+                    baudRate = uartCfg.baudRate,
+                    outBubbles = uartBubbles,
+                    outPackets = uartPackets
                 )
             } else null
         } else null
@@ -85,20 +101,34 @@ object ProtocolDecoderEngine {
                     csMask = csCh?.let { 1 shl it.bitIndex },
                     sckLabel = sckCh.pinLabel,
                     mosiLabel = mosiCh.pinLabel,
-                    misoLabel = misoCh?.pinLabel
+                    misoLabel = misoCh?.pinLabel,
+                    usPerSample = usPerSample,
+                    outBubbles = spiBubbles,
+                    outPackets = spiPackets
                 )
             } else null
         } else null
 
+        val allPackets = buildList(i2cPackets.size + uartPackets.size + spiPackets.size) {
+            addAll(i2cPackets)
+            addAll(uartPackets)
+            addAll(spiPackets)
+        }.sortedBy { it.timestampUs }
+
         val elapsedMs = (System.nanoTime() - startNanos) / 1_000_000L
         DiagnosticLogger.i(
             LOG_TAG,
-            "Decoded ${packedSamples.size} samples in ${elapsedMs}ms: I2C=${if (i2cCfg.enabled) packets.size else "off"}, UART=${if (uartCfg.enabled) "${uartPreview?.byteCount ?: 0}B" else "off"}, SPI=${if (spiCfg.enabled) "${spiPreview?.byteCount ?: 0}B" else "off"}"
+            "Decoded ${packedSamples.size} samples in ${elapsedMs}ms: I2C=${if (i2cCfg.enabled) i2cPackets.size else "off"}, UART=${if (uartCfg.enabled) "${uartPreview?.byteCount ?: 0}B" else "off"}, SPI=${if (spiCfg.enabled) "${spiPreview?.byteCount ?: 0}B" else "off"}"
         )
 
         return DecodedResult(
-            i2cBubbles = bubbles,
-            packets = packets,
+            i2cBubbles = i2cBubbles,
+            uartBubbles = uartBubbles,
+            spiBubbles = spiBubbles,
+            i2cPackets = i2cPackets,
+            uartPackets = uartPackets,
+            spiPackets = spiPackets,
+            packets = allPackets,
             uartPreview = uartPreview,
             spiPreview = spiPreview
         )
@@ -253,7 +283,10 @@ object ProtocolDecoderEngine {
         uartMask: Int,
         pinLabel: String,
         sampleRateHz: Long,
-        baudRate: Int
+        usPerSample: Float,
+        baudRate: Int,
+        outBubbles: MutableList<I2cBubble>,
+        outPackets: MutableList<DecodedPacket>
     ): UartPreview? {
         if (baudRate <= 0) return null
         val samplesPerBit = sampleRateHz.toDouble() / baudRate.toDouble()
@@ -264,6 +297,7 @@ object ProtocolDecoderEngine {
 
         val bytes = ArrayList<Int>(32)
         var i = 1
+        var packetCounter = 0
         val limit = samples.size
         while (i < limit && bytes.size < MAX_UART_BYTES) {
             val prevHigh = (samples[i - 1] and uartMask) != 0
@@ -287,6 +321,30 @@ object ProtocolDecoderEngine {
                     val stopIdx = (i + samplesPerBit * 9.5).toInt()
                     if (valid && stopIdx < limit && (samples[stopIdx] and uartMask) != 0) {
                         bytes.add(value)
+                        val startUs = i * usPerSample
+                        val endUs = (i + samplesPerBit * 10.0).toFloat() * usPerSample
+                        val hex = String.format(Locale.US, "0x%02X", value)
+                        val asciiChar = if (value in 32..126) "'${value.toChar()}'" else "."
+                        if (outBubbles.size < MAX_BUBBLES) {
+                            val bubbleLabel = if (value in 32..126) "${value.toChar()} $hex" else hex
+                            outBubbles.add(I2cBubble("ub_${outBubbles.size}", startUs, endUs, bubbleLabel, BubbleKind.DATA))
+                        }
+                        if (outPackets.size < MAX_PACKETS) {
+                            outPackets.add(
+                                DecodedPacket(
+                                    id = "uart_${packetCounter++}",
+                                    timestampUs = startUs,
+                                    timeLabel = formatAbsTime(startUs),
+                                    col1Header = "Hex",
+                                    col1Value = hex,
+                                    col2Header = "ASCII",
+                                    col2Value = asciiChar,
+                                    statusBadge = "8N1",
+                                    rawHex = hex,
+                                    protocol = "UART"
+                                )
+                            )
+                        }
                         i = stopIdx + 1
                         continue
                     }
@@ -315,7 +373,10 @@ object ProtocolDecoderEngine {
         csMask: Int?,
         sckLabel: String,
         mosiLabel: String,
-        misoLabel: String?
+        misoLabel: String?,
+        usPerSample: Float,
+        outBubbles: MutableList<I2cBubble>,
+        outPackets: MutableList<DecodedPacket>
     ): SpiPreview? {
         val mosiBytes = ArrayList<Int>(32)
         val misoBytes = if (misoMask != null) ArrayList<Int>(32) else null
@@ -323,11 +384,16 @@ object ProtocolDecoderEngine {
         var bitCount = 0
         var curMosi = 0
         var curMiso = 0
+        var byteStartIdx = 0
+        var packetCounter = 0
+        var sawCsLow = csMask == null
+        var sawClockEdge = false
 
         for (i in 1 until samples.size) {
             if (mosiBytes.size >= MAX_SPI_BYTES) break
             val w = samples[i]
             val csActive = csMask == null || (w and csMask) == 0 // Active-low CS gating when assigned
+            if (csActive) sawCsLow = true
             val sck = (w and sckMask) != 0
             if (!csActive) {
                 bitCount = 0
@@ -337,6 +403,8 @@ object ProtocolDecoderEngine {
                 continue
             }
             if (!prevSck && sck) {
+                sawClockEdge = true
+                if (bitCount == 0) byteStartIdx = i
                 curMosi = (curMosi shl 1) or (if ((w and mosiMask) != 0) 1 else 0)
                 if (misoMask != null) {
                     curMiso = (curMiso shl 1) or (if ((w and misoMask) != 0) 1 else 0)
@@ -345,6 +413,29 @@ object ProtocolDecoderEngine {
                 if (bitCount == 8) {
                     mosiBytes.add(curMosi)
                     misoBytes?.add(curMiso)
+                    val startUs = byteStartIdx * usPerSample
+                    val endUs = (i + 1) * usPerSample
+                    val mosiHex = String.format(Locale.US, "0x%02X", curMosi)
+                    val misoHex = if (misoMask != null) String.format(Locale.US, "0x%02X", curMiso) else null
+                    if (outBubbles.size < MAX_BUBBLES) {
+                        outBubbles.add(I2cBubble("sb_${outBubbles.size}", startUs, endUs, mosiHex, BubbleKind.DATA))
+                    }
+                    if (outPackets.size < MAX_PACKETS) {
+                        outPackets.add(
+                            DecodedPacket(
+                                id = "spi_${packetCounter++}",
+                                timestampUs = startUs,
+                                timeLabel = formatAbsTime(startUs),
+                                col1Header = "MOSI",
+                                col1Value = mosiHex,
+                                col2Header = if (misoHex != null) "MISO" else "Dec",
+                                col2Value = misoHex ?: curMosi.toString(),
+                                statusBadge = if (csMask != null) "CS" else null,
+                                rawHex = mosiHex,
+                                protocol = "SPI"
+                            )
+                        )
+                    }
                     curMosi = 0
                     curMiso = 0
                     bitCount = 0
@@ -352,7 +443,14 @@ object ProtocolDecoderEngine {
             }
             prevSck = sck
         }
-        if (mosiBytes.isEmpty()) return null
+        if (mosiBytes.isEmpty()) {
+            if (!sawCsLow) {
+                DiagnosticLogger.w(LOG_TAG, "SPI decoder: CS pin stayed HIGH for entire capture — no active-low frames decoded")
+            } else if (!sawClockEdge) {
+                DiagnosticLogger.d(LOG_TAG, "SPI decoder: no rising clock edges detected on $sckLabel")
+            }
+            return null
+        }
         val mosiHex = mosiBytes.take(8).joinToString(" ") { String.format(Locale.US, "0x%02X", it) } +
             if (mosiBytes.size > 8) "…" else ""
         val misoHex = misoBytes?.take(8)?.joinToString(" ") { String.format(Locale.US, "0x%02X", it) }
@@ -362,4 +460,10 @@ object ProtocolDecoderEngine {
 
     private fun formatRelTime(us: Float): String =
         if (us <= 0.005f) "0.00 us" else String.format(Locale.US, "+%.1f us", us)
+
+    private fun formatAbsTime(us: Float): String = when {
+        us < 10f -> String.format(Locale.US, "%.2f us", us)
+        us < 100f -> String.format(Locale.US, "%.1f us", us)
+        else -> String.format(Locale.US, "%.0f us", us)
+    }
 }

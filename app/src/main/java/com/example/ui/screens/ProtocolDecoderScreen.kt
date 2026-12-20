@@ -118,6 +118,9 @@ fun ProtocolDecoderScreen(
     val i2c = proto.i2c
     val uart = proto.uart
     val spi = proto.spi
+    var expandI2c by remember { mutableStateOf(false) }
+    var expandUart by remember { mutableStateOf(false) }
+    var expandSpi by remember { mutableStateOf(false) }
 
     Column(
         modifier = modifier
@@ -185,7 +188,7 @@ fun ProtocolDecoderScreen(
                         Column(modifier = Modifier.weight(1f)) {
                             Text("I2C Decoder", color = if (i2c.enabled) TextPrimary else TextMuted, fontFamily = InterFontFamily, fontWeight = FontWeight.SemiBold, fontSize = 15.5.sp)
                             Text(
-                                text = if (i2c.enabled) "7-bit Hex • ${buffer.decodedPackets.size} event(s)" else "Disabled",
+                                text = if (i2c.enabled) "7-bit Hex • ${buffer.i2cPackets.size} event(s)" else "Disabled",
                                 color = TextSecondary,
                                 fontFamily = InterFontFamily,
                                 fontSize = 12.sp
@@ -246,7 +249,7 @@ fun ProtocolDecoderScreen(
 
             // Real I2C Decoded Packet Rows (only when I2C is enabled)
             if (i2c.enabled) {
-                if (buffer.decodedPackets.isEmpty()) {
+                if (buffer.i2cPackets.isEmpty()) {
                     Surface(
                         shape = RoundedCornerShape(14.dp),
                         color = SurfaceSlate,
@@ -278,15 +281,15 @@ fun ProtocolDecoderScreen(
                         }
                     }
                 } else {
-                    Column(verticalArrangement = Arrangement.spacedBy(9.dp)) {
-                        buffer.decodedPackets.forEach { packet ->
-                            DecodedPacketCard(
-                                packet = packet,
-                                isSelected = packet.id == uiState.selectedPacketId,
-                                onClick = { onPacketTap(packet) }
-                            )
-                        }
-                    }
+                    ExpandablePacketList(
+                        packets = buffer.i2cPackets,
+                        expanded = expandI2c,
+                        selectedPacketId = uiState.selectedPacketId,
+                        accent = ChannelCyan,
+                        testTagPrefix = "i2c",
+                        onToggleExpand = { expandI2c = !expandI2c },
+                        onPacketTap = onPacketTap
+                    )
                 }
             }
 
@@ -356,6 +359,18 @@ fun ProtocolDecoderScreen(
                         )
                     }
                 }
+            }
+
+            if (uart.enabled && buffer.uartPackets.isNotEmpty()) {
+                ExpandablePacketList(
+                    packets = buffer.uartPackets,
+                    expanded = expandUart,
+                    selectedPacketId = uiState.selectedPacketId,
+                    accent = ChannelMagenta,
+                    testTagPrefix = "uart",
+                    onToggleExpand = { expandUart = !expandUart },
+                    onPacketTap = onPacketTap
+                )
             }
 
             // 3. SPI Bus Card (Toggle + SCK / MOSI / optional MISO / optional CS Pin Pickers)
@@ -455,9 +470,30 @@ fun ProtocolDecoderScreen(
                                     overflow = TextOverflow.Ellipsis
                                 )
                             }
+                            if (spi.csChannelId != null && spiData == null && !buffer.isEmpty) {
+                                Spacer(modifier = Modifier.height(4.dp))
+                                Text(
+                                    text = "No active-low CS frames on ${CaptureBuffer.gpioToChannelLabel(spi.csChannelId)} — try setting CS to Off if wired differently.",
+                                    color = ChannelAmber,
+                                    fontFamily = InterFontFamily,
+                                    fontSize = 11.5.sp
+                                )
+                            }
                         }
                     }
                 }
+            }
+
+            if (spi.enabled && buffer.spiPackets.isNotEmpty()) {
+                ExpandablePacketList(
+                    packets = buffer.spiPackets,
+                    expanded = expandSpi,
+                    selectedPacketId = uiState.selectedPacketId,
+                    accent = ChannelGreen,
+                    testTagPrefix = "spi",
+                    onToggleExpand = { expandSpi = !expandSpi },
+                    onPacketTap = onPacketTap
+                )
             }
 
             // 4. Dynamic Pattern Trigger Quick Bar & Buffer Export Footer Card
@@ -733,6 +769,48 @@ private fun LiveSignalButton(isStreaming: Boolean, enabled: Boolean, onClick: ()
                 val r2 = 8.9.dp.toPx()
                 drawArc(tint.copy(alpha = 0.85f), -52f, 104f, false, Offset(cx - r2, cy - r2), Size(r2 * 2, r2 * 2), style = Stroke(sw, cap = StrokeCap.Round))
                 drawArc(tint.copy(alpha = 0.85f), 128f, 104f, false, Offset(cx - r2, cy - r2), Size(r2 * 2, r2 * 2), style = Stroke(sw, cap = StrokeCap.Round))
+            }
+        }
+    }
+}
+
+@Composable
+private fun ExpandablePacketList(
+    packets: List<DecodedPacket>,
+    expanded: Boolean,
+    selectedPacketId: String?,
+    accent: Color,
+    testTagPrefix: String,
+    onToggleExpand: () -> Unit,
+    onPacketTap: (DecodedPacket) -> Unit
+) {
+    val defaultLimit = 12
+    val visible = if (expanded || packets.size <= defaultLimit) packets else packets.take(defaultLimit)
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        visible.forEach { packet ->
+            DecodedPacketCard(
+                packet = packet,
+                isSelected = packet.id == selectedPacketId,
+                onClick = { onPacketTap(packet) }
+            )
+        }
+        if (packets.size > defaultLimit) {
+            Box(
+                modifier = Modifier
+                    .align(Alignment.CenterHorizontally)
+                    .heightIn(min = 42.dp)
+                    .clip(RoundedCornerShape(8.dp))
+                    .background(SurfaceSlateElevated)
+                    .border(1.dp, accent.copy(alpha = 0.45f), RoundedCornerShape(8.dp))
+                    .clickable(onClick = onToggleExpand)
+                    .padding(horizontal = 14.dp, vertical = 8.dp)
+                    .testTag("${testTagPrefix}_expand_packets"),
+                contentAlignment = Alignment.Center
+            ) {
+                Text(
+                    text = if (expanded) "Show less" else "Show all (${packets.size})",
+                    style = MonoStyles.readoutSmall.copy(color = accent, fontWeight = FontWeight.SemiBold, fontSize = 11.sp)
+                )
             }
         }
     }

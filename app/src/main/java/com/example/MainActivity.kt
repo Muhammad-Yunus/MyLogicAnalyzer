@@ -153,6 +153,7 @@ fun MyLogicAnalyzerApp(viewModel: LogicAnalyzerViewModel) {
                         onToggleAuto = viewModel::toggleAutoTrigger,
                         onScanUsb = { viewModel.scanUsbHardware(silentIfNone = false) },
                         onOpenTriggerConfig = { viewModel.selectTab(AppTab.TRIGGER) },
+                        onOpenDecoderTab = { viewModel.selectTab(AppTab.DECODER) },
                         onToggleSampleRateMenu = viewModel::toggleSampleRateMenu,
                         onSelectSampleRate = viewModel::setSampleRate,
                         onViewportChange = viewModel::setViewport,

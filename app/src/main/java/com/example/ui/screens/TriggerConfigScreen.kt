@@ -89,6 +89,8 @@ fun TriggerConfigScreen(
     val trig = uiState.triggerConfig
     val modeChannels = uiState.activeModeChannels
     val availableDepths = SAMPLE_DEPTH_PRESETS.filter { it <= trig.captureMode.maxSamples }
+    val maxStdMsps = ((uiState.deviceInfo?.maxFrequencyHz ?: 200_000_000L) / 1_000_000L).toInt()
+    val isBlastRate = uiState.sampleRateMsps > maxStdMsps
 
     Column(
         modifier = modifier
@@ -199,6 +201,15 @@ fun TriggerConfigScreen(
                             Text(mode.label, color = if (active) CoralPrimary else TextSecondary, fontFamily = InterFontFamily, fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
                         }
                     }
+                }
+                if (isBlastRate) {
+                    Spacer(modifier = Modifier.height(8.dp))
+                    Text(
+                        text = "Blast mode active (${uiState.sampleRateMsps} MS/s): Edge trigger only, Pre-Trigger=0, Loop=0.",
+                        color = if (trig.mode != TriggerMode.EDGE) CoralPrimary else ChannelAmber,
+                        fontFamily = InterFontFamily,
+                        fontSize = 11.sp
+                    )
                 }
             }
         }
@@ -392,16 +403,41 @@ fun TriggerConfigScreen(
         ) {
             Column(modifier = Modifier.padding(16.dp)) {
                 Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                    Text("Pre-Trigger Buffer", color = TextPrimary, fontFamily = InterFontFamily, fontWeight = FontWeight.SemiBold, fontSize = 15.sp)
-                    Text("${trig.preTriggerPercent}% / ${100 - trig.preTriggerPercent}%", style = MonoStyles.readout.copy(color = CoralPrimary))
+                    Text(
+                        text = if (isBlastRate) "Pre-Trigger Buffer (Blast: 0%)" else "Pre-Trigger Buffer",
+                        color = if (isBlastRate) TextSecondary else TextPrimary,
+                        fontFamily = InterFontFamily,
+                        fontWeight = FontWeight.SemiBold,
+                        fontSize = 15.sp
+                    )
+                    Text(
+                        text = if (isBlastRate) "0% / 100%" else "${trig.preTriggerPercent}% / ${100 - trig.preTriggerPercent}%",
+                        style = MonoStyles.readout.copy(color = if (isBlastRate) TextMuted else CoralPrimary)
+                    )
                 }
                 Slider(
-                    value = trig.preTriggerPercent.toFloat(),
-                    onValueChange = { onPreTriggerChange(it.toInt()) },
+                    value = if (isBlastRate) 5f else trig.preTriggerPercent.toFloat(),
+                    onValueChange = { if (!isBlastRate) onPreTriggerChange(it.toInt()) },
+                    enabled = !isBlastRate,
                     valueRange = 5f..95f,
-                    colors = SliderDefaults.colors(thumbColor = CoralPrimary, activeTrackColor = CoralPrimary, inactiveTrackColor = BorderStroke),
+                    colors = SliderDefaults.colors(
+                        thumbColor = CoralPrimary,
+                        activeTrackColor = CoralPrimary,
+                        inactiveTrackColor = BorderStroke,
+                        disabledThumbColor = TextMuted,
+                        disabledActiveTrackColor = BorderStroke,
+                        disabledInactiveTrackColor = BorderSubtle
+                    ),
                     modifier = Modifier.testTag("pre_trigger_slider")
                 )
+                if (isBlastRate) {
+                    Text(
+                        text = "Disabled in Blast mode — firmware stores 100% post-trigger samples.",
+                        color = TextMuted,
+                        fontFamily = InterFontFamily,
+                        fontSize = 10.5.sp
+                    )
+                }
                 Spacer(modifier = Modifier.height(6.dp))
                 Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                     Column {

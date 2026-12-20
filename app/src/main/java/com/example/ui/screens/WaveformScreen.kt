@@ -49,12 +49,16 @@ import androidx.compose.ui.unit.sp
 import com.example.R
 import com.example.data.ConnectionState
 import com.example.data.LogicAnalyzerUiState
+import com.example.ui.components.DecoderTrack
 import com.example.ui.components.WaveformMiniMap
 import com.example.ui.components.WaveformViewportCanvas
 import com.example.ui.theme.AutoGreen
 import com.example.ui.theme.BackgroundCharcoal
 import com.example.ui.theme.BorderStroke
 import com.example.ui.theme.ChannelAmber
+import com.example.ui.theme.ChannelCyan
+import com.example.ui.theme.ChannelGreen
+import com.example.ui.theme.ChannelMagenta
 import com.example.ui.theme.CoralBadgeBorder
 import com.example.ui.theme.CoralEnd
 import com.example.ui.theme.CoralPrimary
@@ -82,6 +86,7 @@ fun WaveformScreen(
     onToggleAuto: () -> Unit,
     onScanUsb: () -> Unit,
     onOpenTriggerConfig: () -> Unit,
+    onOpenDecoderTab: () -> Unit = {},
     onToggleSampleRateMenu: (Boolean) -> Unit,
     onSelectSampleRate: (Int) -> Unit,
     onViewportChange: (startUs: Float, spanUs: Float) -> Unit,
@@ -92,6 +97,14 @@ fun WaveformScreen(
 ) {
     val buffer = uiState.captureBuffer
     val trig = uiState.triggerConfig
+    val proto = uiState.protocolConfig
+    val maxStdMsps = ((uiState.deviceInfo?.maxFrequencyHz ?: 200_000_000L) / 1_000_000L).toInt()
+    val isBlastRate = uiState.sampleRateMsps > maxStdMsps
+    val decoderTracks = buildList {
+        if (proto.i2c.enabled) add(DecoderTrack("I2C", ChannelCyan, buffer.i2cBubbles))
+        if (proto.uart.enabled) add(DecoderTrack("UART", ChannelMagenta, buffer.uartBubbles))
+        if (proto.spi.enabled) add(DecoderTrack("SPI", ChannelGreen, buffer.spiBubbles))
+    }
 
     Column(
         modifier = modifier
@@ -163,13 +176,81 @@ fun WaveformScreen(
             onMoveCursor2 = onMoveCursor2,
             onDoubleTapReset = onResetViewport,
             onScanUsb = onScanUsb,
-            showI2cTrack = uiState.protocolConfig.i2c.enabled,
+            decoderTracks = decoderTracks,
             modifier = Modifier
                 .fillMaxWidth()
                 .weight(1f)
         )
 
-        Spacer(modifier = Modifier.height(10.dp))
+        if (decoderTracks.isNotEmpty() && !buffer.isEmpty) {
+            Spacer(modifier = Modifier.height(6.dp))
+            val summaryParts = buildList {
+                if (proto.i2c.enabled && buffer.i2cPackets.isNotEmpty()) {
+                    add("I2C: ${buffer.i2cPackets.size} ev")
+                }
+                if (proto.uart.enabled && buffer.uartPreview != null) {
+                    val u = buffer.uartPreview
+                    add("UART: ${u.byteCount} B • \"${u.asciiText.take(12)}\"")
+                }
+                if (proto.spi.enabled && buffer.spiPreview != null) {
+                    val s = buffer.spiPreview
+                    add("SPI: ${s.byteCount} B • ${s.hexPreview.take(14)}")
+                }
+            }
+            val summaryText = if (summaryParts.isNotEmpty()) {
+                summaryParts.joinToString("  |  ")
+            } else {
+                "No decoded frames • tap to configure"
+            }
+            val summaryAccent = when {
+                summaryParts.isEmpty() -> ChannelAmber
+                proto.spi.enabled && buffer.spiPreview != null -> ChannelGreen
+                proto.uart.enabled && buffer.uartPreview != null -> ChannelMagenta
+                else -> ChannelCyan
+            }
+            Surface(
+                shape = RoundedCornerShape(9.dp),
+                color = SurfaceSlate,
+                border = androidx.compose.foundation.BorderStroke(1.dp, summaryAccent.copy(alpha = 0.45f)),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(9.dp))
+                    .clickable(onClick = onOpenDecoderTab)
+                    .semantics { contentDescription = "Open decoded protocol payloads" }
+                    .testTag("decoded_summary_strip")
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 12.dp, vertical = 7.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Text(
+                        text = summaryText,
+                        style = MonoStyles.readoutSmall.copy(
+                            color = if (summaryParts.isNotEmpty()) TextPrimary else ChannelAmber,
+                            fontSize = 11.sp
+                        ),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f)
+                    )
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text(
+                        text = "View ›",
+                        style = MonoStyles.readoutSmall.copy(
+                            color = summaryAccent,
+                            fontSize = 10.5.sp,
+                            fontWeight = FontWeight.SemiBold
+                        ),
+                        maxLines = 1
+                    )
+                }
+            }
+        }
+
+        Spacer(modifier = Modifier.height(8.dp))
 
         // 4. Trigger & Sample Rate Row
         Row(
@@ -217,7 +298,7 @@ fun WaveformScreen(
                             append("Pre: ")
                         }
                         withStyle(SpanStyle(color = TextPrimary, fontFamily = JetBrainsMonoFamily, fontFeatureSettings = "tnum")) {
-                            append("${trig.preTriggerPercent}%")
+                            append(if (isBlastRate) "0% (Blast)" else "${trig.preTriggerPercent}%")
                         }
                     }
                     Text(text = triggerText, fontSize = 11.5.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
@@ -257,7 +338,6 @@ fun WaveformScreen(
                         .background(SurfaceSlateElevated)
                         .border(1.dp, BorderStroke, RoundedCornerShape(8.dp))
                 ) {
-                    val maxStdMsps = ((uiState.deviceInfo?.maxFrequencyHz ?: 200_000_000L) / 1_000_000L).toInt()
                     val maxBlastMsps = ((uiState.deviceInfo?.blastFrequencyHz ?: 400_000_000L) / 1_000_000L).toInt()
                     uiState.availableSampleRatesMsps
                         .filter { it <= maxOf(maxStdMsps, maxBlastMsps) }
