@@ -66,6 +66,7 @@ import androidx.compose.ui.unit.sp
 import com.example.R
 import com.example.data.CaptureBuffer
 import com.example.data.DecodedPacket
+import com.example.data.I2sFormat
 import com.example.data.LogicAnalyzerUiState
 import com.example.data.LogicChannelMeta
 import com.example.data.PatternBit
@@ -77,6 +78,7 @@ import com.example.ui.theme.ChannelCyan
 import com.example.ui.theme.ChannelGreen
 import com.example.ui.theme.ChannelMagenta
 import com.example.ui.theme.ChannelPurple
+import com.example.ui.theme.ChannelTeal
 import com.example.ui.theme.CoralEnd
 import com.example.ui.theme.CoralGlowOuter
 import com.example.ui.theme.CoralPrimary
@@ -93,6 +95,7 @@ import java.util.Locale
 
 private val UART_BAUDS = listOf(9600, 19200, 38400, 57600, 115200, 230400, 460800, 921600)
 private val I2C_CLOCKS = listOf(100, 400, 1000)
+private val I2S_WORD_BITS = listOf(16, 24, 32)
 
 /**
  * Screen 2: Configurable Protocol Decoder & Pattern Trigger
@@ -109,6 +112,7 @@ fun ProtocolDecoderScreen(
     onUpdateI2c: (enabled: Boolean, sclId: Int, sdaId: Int, clockKhz: Int) -> Unit,
     onUpdateUart: (enabled: Boolean, rxId: Int, baudRate: Int) -> Unit,
     onUpdateSpi: (enabled: Boolean, sckId: Int, mosiId: Int, misoId: Int?, csId: Int?) -> Unit,
+    onUpdateI2s: (enabled: Boolean, bclkId: Int, wsId: Int, sdId: Int, wordBits: Int, format: I2sFormat) -> Unit,
     modifier: Modifier = Modifier
 ) {
     val buffer = uiState.captureBuffer
@@ -118,9 +122,11 @@ fun ProtocolDecoderScreen(
     val i2c = proto.i2c
     val uart = proto.uart
     val spi = proto.spi
+    val i2s = proto.i2s
     var expandI2c by remember { mutableStateOf(false) }
     var expandUart by remember { mutableStateOf(false) }
     var expandSpi by remember { mutableStateOf(false) }
+    var expandI2s by remember { mutableStateOf(false) }
 
     Column(
         modifier = modifier
@@ -496,7 +502,156 @@ fun ProtocolDecoderScreen(
                 )
             }
 
-            // 4. Dynamic Pattern Trigger Quick Bar & Buffer Export Footer Card
+            // 4. I2S Audio Bus Card (Toggle + BCLK / WS / SD Pin Pickers + Word Bits + Format)
+            Surface(
+                shape = RoundedCornerShape(16.dp),
+                color = SurfaceSlate,
+                border = ComposeBorderStroke(1.dp, if (i2s.enabled) BorderStroke else BorderSubtle),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text("I2S Audio Decoder", color = if (i2s.enabled) TextPrimary else TextMuted, fontFamily = InterFontFamily, fontWeight = FontWeight.SemiBold, fontSize = 15.sp)
+                            Text(
+                                text = if (i2s.enabled) {
+                                    "${i2s.format.label} • ${i2s.wordBits}-bit • ${CaptureBuffer.gpioToChannelLabel(i2s.bclkChannelId)}/${CaptureBuffer.gpioToChannelLabel(i2s.wsChannelId)}/${CaptureBuffer.gpioToChannelLabel(i2s.sdChannelId)}"
+                                } else {
+                                    "Disabled"
+                                },
+                                color = TextSecondary,
+                                fontFamily = InterFontFamily,
+                                fontSize = 12.sp
+                            )
+                        }
+                        Switch(
+                            checked = i2s.enabled,
+                            onCheckedChange = {
+                                onUpdateI2s(it, i2s.bclkChannelId, i2s.wsChannelId, i2s.sdChannelId, i2s.wordBits, i2s.format)
+                            },
+                            colors = SwitchDefaults.colors(
+                                checkedThumbColor = Color.White,
+                                checkedTrackColor = ChannelTeal.copy(alpha = 0.85f),
+                                uncheckedThumbColor = TextSecondary,
+                                uncheckedTrackColor = SurfaceSlateElevated
+                            ),
+                            modifier = Modifier.testTag("toggle_i2s_decoder")
+                        )
+                    }
+                    if (i2s.enabled) {
+                        Spacer(modifier = Modifier.height(10.dp))
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            ProbeAssignChip(
+                                roleLabel = "BCLK",
+                                selectedId = i2s.bclkChannelId,
+                                channels = modeChannels,
+                                accent = ChannelTeal,
+                                allowNone = false,
+                                testTag = "i2s_bclk_picker",
+                                onSelect = { id ->
+                                    if (id != null) onUpdateI2s(true, id, i2s.wsChannelId, i2s.sdChannelId, i2s.wordBits, i2s.format)
+                                }
+                            )
+                            ProbeAssignChip(
+                                roleLabel = "WS",
+                                selectedId = i2s.wsChannelId,
+                                channels = modeChannels,
+                                accent = ChannelAmber,
+                                allowNone = false,
+                                testTag = "i2s_ws_picker",
+                                onSelect = { id ->
+                                    if (id != null) onUpdateI2s(true, i2s.bclkChannelId, id, i2s.sdChannelId, i2s.wordBits, i2s.format)
+                                }
+                            )
+                            ProbeAssignChip(
+                                roleLabel = "SD",
+                                selectedId = i2s.sdChannelId,
+                                channels = modeChannels,
+                                accent = ChannelPurple,
+                                allowNone = false,
+                                testTag = "i2s_sd_picker",
+                                onSelect = { id ->
+                                    if (id != null) onUpdateI2s(true, i2s.bclkChannelId, i2s.wsChannelId, id, i2s.wordBits, i2s.format)
+                                }
+                            )
+                            ValueSelectChip(
+                                label = "${i2s.wordBits}-bit",
+                                options = I2S_WORD_BITS,
+                                formatOption = { "$it-bit" },
+                                selected = i2s.wordBits,
+                                onSelect = { bits ->
+                                    onUpdateI2s(true, i2s.bclkChannelId, i2s.wsChannelId, i2s.sdChannelId, bits, i2s.format)
+                                }
+                            )
+                            ValueSelectChip(
+                                label = i2s.format.label,
+                                options = I2sFormat.entries,
+                                formatOption = { it.label },
+                                selected = i2s.format,
+                                onSelect = { fmt ->
+                                    onUpdateI2s(true, i2s.bclkChannelId, i2s.wsChannelId, i2s.sdChannelId, i2s.wordBits, fmt)
+                                }
+                            )
+                        }
+                        if (setOf(i2s.bclkChannelId, i2s.wsChannelId, i2s.sdChannelId).size < 3) {
+                            Spacer(modifier = Modifier.height(6.dp))
+                            Text(
+                                text = "Warning: BCLK, WS, and SD must be assigned to 3 distinct probes.",
+                                color = ChannelAmber,
+                                fontSize = 11.5.sp,
+                                fontFamily = InterFontFamily
+                            )
+                        }
+                        Spacer(modifier = Modifier.height(8.dp))
+                        val i2sData = buffer.i2sPreview
+                        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                            Text(
+                                text = if (i2sData != null) {
+                                    "PCM (${i2sData.sampleCount} W): ${i2sData.hexPreview}"
+                                } else {
+                                    "No complete ${i2s.wordBits}-bit I2S frames decoded on ${CaptureBuffer.gpioToChannelLabel(i2s.bclkChannelId)}/${CaptureBuffer.gpioToChannelLabel(i2s.wsChannelId)}/${CaptureBuffer.gpioToChannelLabel(i2s.sdChannelId)}"
+                                },
+                                style = MonoStyles.tableValue.copy(fontSize = 12.sp, color = TextSecondary),
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            val fsHz = i2sData?.estimatedFsHz
+                            if (fsHz != null) {
+                                val fsLabel = if (fsHz >= 1000f) {
+                                    String.format(Locale.US, "Estimated Fs: %.2f kHz", fsHz / 1000f)
+                                } else {
+                                    String.format(Locale.US, "Estimated Fs: %.0f Hz", fsHz)
+                                }
+                                Text(
+                                    text = fsLabel,
+                                    style = MonoStyles.readoutSmall.copy(fontSize = 11.sp, color = ChannelTeal)
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
+            if (i2s.enabled && buffer.i2sPackets.isNotEmpty()) {
+                ExpandablePacketList(
+                    packets = buffer.i2sPackets,
+                    expanded = expandI2s,
+                    selectedPacketId = uiState.selectedPacketId,
+                    accent = ChannelTeal,
+                    testTagPrefix = "i2s",
+                    onToggleExpand = { expandI2s = !expandI2s },
+                    onPacketTap = onPacketTap
+                )
+            }
+
+            // 5. Dynamic Pattern Trigger Quick Bar & Buffer Export Footer Card
             Surface(
                 shape = RoundedCornerShape(16.dp),
                 color = SurfaceSlate,

@@ -574,9 +574,10 @@ private fun DrawScope.drawProtocolDecoderTrack(
                 BubbleKind.NACK -> Triple(Color(0x28FF5252), StopRed.copy(alpha = 0.9f), Color(0xFFFFB4B4))
             }
         } else {
+            val isAlt = bubble.kind == BubbleKind.ADDRESS
             Triple(
-                track.accentColor.copy(alpha = 0.16f),
-                track.accentColor.copy(alpha = 0.78f),
+                track.accentColor.copy(alpha = if (isAlt) 0.28f else 0.14f),
+                track.accentColor.copy(alpha = if (isAlt) 0.92f else 0.68f),
                 TextPrimary
             )
         }

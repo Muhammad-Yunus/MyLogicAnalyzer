@@ -6,12 +6,15 @@ data class DecodedResult(
     val i2cBubbles: List<I2cBubble>,
     val uartBubbles: List<I2cBubble>,
     val spiBubbles: List<I2cBubble>,
+    val i2sBubbles: List<I2cBubble>,
     val i2cPackets: List<DecodedPacket>,
     val uartPackets: List<DecodedPacket>,
     val spiPackets: List<DecodedPacket>,
+    val i2sPackets: List<DecodedPacket>,
     val packets: List<DecodedPacket>,
     val uartPreview: UartPreview?,
-    val spiPreview: SpiPreview?
+    val spiPreview: SpiPreview?,
+    val i2sPreview: I2sPreview?
 )
 
 /**
@@ -26,6 +29,7 @@ object ProtocolDecoderEngine {
     private const val MAX_BUBBLES = 300
     private const val MAX_UART_BYTES = 250
     private const val MAX_SPI_BYTES = 250
+    private const val MAX_I2S_WORDS = 250
 
     fun decodeAll(
         packedSamples: IntArray,
@@ -35,9 +39,9 @@ object ProtocolDecoderEngine {
     ): DecodedResult {
         if (packedSamples.isEmpty() || sampleRateHz <= 0L) {
             return DecodedResult(
-                emptyList(), emptyList(), emptyList(),
-                emptyList(), emptyList(), emptyList(),
-                emptyList(), null, null
+                emptyList(), emptyList(), emptyList(), emptyList(),
+                emptyList(), emptyList(), emptyList(), emptyList(),
+                emptyList(), null, null, null
             )
         }
         val startNanos = System.nanoTime()
@@ -49,6 +53,8 @@ object ProtocolDecoderEngine {
         val uartPackets = ArrayList<DecodedPacket>(64)
         val spiBubbles = ArrayList<I2cBubble>(64)
         val spiPackets = ArrayList<DecodedPacket>(64)
+        val i2sBubbles = ArrayList<I2cBubble>(64)
+        val i2sPackets = ArrayList<DecodedPacket>(64)
 
         // I2C Decoder — strictly uses user's enabled flag and assigned SCL/SDA probes
         val i2cCfg = protocolConfig.i2c
@@ -109,28 +115,58 @@ object ProtocolDecoderEngine {
             } else null
         } else null
 
-        val allPackets = buildList(i2cPackets.size + uartPackets.size + spiPackets.size) {
+        // I2S Decoder — strictly uses user's enabled flag, assigned BCLK/WS/SD probes, word width, and format
+        val i2sCfg = protocolConfig.i2s
+        val i2sPreview = if (i2sCfg.enabled) {
+            val bclkCh = channels.firstOrNull { it.id == i2sCfg.bclkChannelId }
+            val wsCh = channels.firstOrNull { it.id == i2sCfg.wsChannelId }
+            val sdCh = channels.firstOrNull { it.id == i2sCfg.sdChannelId }
+            if (bclkCh != null && wsCh != null && sdCh != null &&
+                bclkCh.id != wsCh.id && bclkCh.id != sdCh.id && wsCh.id != sdCh.id
+            ) {
+                decodeI2s(
+                    samples = packedSamples,
+                    bclkMask = 1 shl bclkCh.bitIndex,
+                    wsMask = 1 shl wsCh.bitIndex,
+                    sdMask = 1 shl sdCh.bitIndex,
+                    bclkLabel = bclkCh.pinLabel,
+                    wsLabel = wsCh.pinLabel,
+                    sdLabel = sdCh.pinLabel,
+                    wordBits = i2sCfg.wordBits,
+                    format = i2sCfg.format,
+                    usPerSample = usPerSample,
+                    outBubbles = i2sBubbles,
+                    outPackets = i2sPackets
+                )
+            } else null
+        } else null
+
+        val allPackets = buildList(i2cPackets.size + uartPackets.size + spiPackets.size + i2sPackets.size) {
             addAll(i2cPackets)
             addAll(uartPackets)
             addAll(spiPackets)
+            addAll(i2sPackets)
         }.sortedBy { it.timestampUs }
 
         val elapsedMs = (System.nanoTime() - startNanos) / 1_000_000L
         DiagnosticLogger.i(
             LOG_TAG,
-            "Decoded ${packedSamples.size} samples in ${elapsedMs}ms: I2C=${if (i2cCfg.enabled) i2cPackets.size else "off"}, UART=${if (uartCfg.enabled) "${uartPreview?.byteCount ?: 0}B" else "off"}, SPI=${if (spiCfg.enabled) "${spiPreview?.byteCount ?: 0}B" else "off"}"
+            "Decoded ${packedSamples.size} samples in ${elapsedMs}ms: I2C=${if (i2cCfg.enabled) i2cPackets.size else "off"}, UART=${if (uartCfg.enabled) "${uartPreview?.byteCount ?: 0}B" else "off"}, SPI=${if (spiCfg.enabled) "${spiPreview?.byteCount ?: 0}B" else "off"}, I2S=${if (i2sCfg.enabled) "${i2sPreview?.sampleCount ?: 0}W" else "off"}"
         )
 
         return DecodedResult(
             i2cBubbles = i2cBubbles,
             uartBubbles = uartBubbles,
             spiBubbles = spiBubbles,
+            i2sBubbles = i2sBubbles,
             i2cPackets = i2cPackets,
             uartPackets = uartPackets,
             spiPackets = spiPackets,
+            i2sPackets = i2sPackets,
             packets = allPackets,
             uartPreview = uartPreview,
-            spiPreview = spiPreview
+            spiPreview = spiPreview,
+            i2sPreview = i2sPreview
         )
     }
 
@@ -456,6 +492,172 @@ object ProtocolDecoderEngine {
         val misoHex = misoBytes?.take(8)?.joinToString(" ") { String.format(Locale.US, "0x%02X", it) }
             ?.plus(if ((misoBytes.size) > 8) "…" else "")
         return SpiPreview(sckLabel, mosiLabel, misoLabel, mosiHex, misoHex, mosiBytes.size)
+    }
+
+    private fun decodeI2s(
+        samples: IntArray,
+        bclkMask: Int,
+        wsMask: Int,
+        sdMask: Int,
+        bclkLabel: String,
+        wsLabel: String,
+        sdLabel: String,
+        wordBits: Int,
+        format: I2sFormat,
+        usPerSample: Float,
+        outBubbles: MutableList<I2cBubble>,
+        outPackets: MutableList<DecodedPacket>
+    ): I2sPreview? {
+        val bits = wordBits.coerceIn(8, 32)
+        val hexDigits = (bits + 3) / 4
+        val hexFmt = "0x%0${hexDigits}X"
+        val maskUnsigned = if (bits == 32) -1L else (1L shl bits) - 1L
+        val signBit = 1L shl (bits - 1)
+        val isPhilips = format == I2sFormat.PHILIPS
+
+        var prevBclk = (samples[0] and bclkMask) != 0
+        var prevWsAtBclk = (samples[0] and wsMask) != 0
+        var synced = false
+        var slotIsRight = false
+        var bitCount = 0
+        var shiftReg = 0L
+        var wordStartIdx = 0
+        var packetCounter = 0
+        var sawBclkEdge = false
+        var sawWsEdge = false
+        val previewHexList = ArrayList<String>(8)
+        val wsPeriodUsList = ArrayList<Float>(32)
+        var lastFrameStartUs: Float? = null
+
+        fun emitWord(endSampleIdx: Int, isRight: Boolean, rawValue: Long) {
+            val unsignedVal = rawValue and maskUnsigned
+            val signedVal = if ((unsignedVal and signBit) != 0L) {
+                unsignedVal - (1L shl bits)
+            } else {
+                unsignedVal
+            }
+            val startUs = wordStartIdx * usPerSample
+            val endUs = (endSampleIdx + 1) * usPerSample
+            val chBadge = if (isRight) "R" else "L"
+            val hexStr = String.format(Locale.US, hexFmt, unsignedVal)
+            if (previewHexList.size < 6) {
+                previewHexList.add("$chBadge:$hexStr")
+            }
+            if (outBubbles.size < MAX_BUBBLES) {
+                outBubbles.add(
+                    I2cBubble(
+                        id = "i2sb_${outBubbles.size}",
+                        startUs = startUs,
+                        endUs = endUs,
+                        label = "$chBadge $hexStr",
+                        kind = if (isRight) BubbleKind.ADDRESS else BubbleKind.DATA
+                    )
+                )
+            }
+            if (outPackets.size < MAX_PACKETS) {
+                outPackets.add(
+                    DecodedPacket(
+                        id = "i2s_${packetCounter++}",
+                        timestampUs = startUs,
+                        timeLabel = formatAbsTime(startUs),
+                        col1Header = "Sample",
+                        col1Value = hexStr,
+                        col2Header = "PCM",
+                        col2Value = signedVal.toString(),
+                        statusBadge = chBadge,
+                        rawHex = hexStr,
+                        protocol = "I2S"
+                    )
+                )
+            }
+        }
+
+        for (i in 1 until samples.size) {
+            if (packetCounter >= MAX_I2S_WORDS) break
+            val w = samples[i]
+            val bclk = (w and bclkMask) != 0
+            if (!prevBclk && bclk) {
+                sawBclkEdge = true
+                val ws = (w and wsMask) != 0
+                val sdBit = if ((w and sdMask) != 0) 1L else 0L
+
+                if (ws != prevWsAtBclk) {
+                    sawWsEdge = true
+                    val tUs = i * usPerSample
+                    val newSlotIsRight = if (isPhilips) ws else !ws
+
+                    // Track full stereo frame period (L -> L) to estimate Fs
+                    if (!newSlotIsRight) {
+                        val prevStart = lastFrameStartUs
+                        if (prevStart != null && tUs > prevStart && wsPeriodUsList.size < 32) {
+                            wsPeriodUsList.add(tUs - prevStart)
+                        }
+                        lastFrameStartUs = tUs
+                    }
+
+                    // In Philips I2S (1-BCLK delay), when slot width == wordBits,
+                    // the previous channel's LSB arrives on the very rising edge where WS changed.
+                    if (isPhilips && synced && bitCount == bits - 1) {
+                        shiftReg = (shiftReg shl 1) or sdBit
+                        bitCount++
+                        emitWord(i, slotIsRight, shiftReg)
+                    }
+
+                    synced = true
+                    slotIsRight = newSlotIsRight
+                    bitCount = 0
+                    shiftReg = 0L
+                    wordStartIdx = i
+
+                    // Left-Justified has 0-BCLK delay: sample MSB on this exact edge.
+                    if (!isPhilips) {
+                        shiftReg = sdBit
+                        bitCount = 1
+                        if (bitCount == bits) {
+                            emitWord(i, slotIsRight, shiftReg)
+                        }
+                    }
+                    prevWsAtBclk = ws
+                } else if (synced && bitCount < bits) {
+                    if (bitCount == 0) wordStartIdx = i
+                    shiftReg = (shiftReg shl 1) or sdBit
+                    bitCount++
+                    if (bitCount == bits) {
+                        emitWord(i, slotIsRight, shiftReg)
+                    }
+                }
+            }
+            prevBclk = bclk
+        }
+
+        if (packetCounter == 0) {
+            if (!sawBclkEdge) {
+                DiagnosticLogger.d(LOG_TAG, "I2S decoder: no rising BCLK edges detected on $bclkLabel")
+            } else if (!sawWsEdge) {
+                DiagnosticLogger.w(LOG_TAG, "I2S decoder: no WS/LRCLK transitions detected on $wsLabel")
+            } else {
+                DiagnosticLogger.d(LOG_TAG, "I2S decoder: WS active, but fewer than $bits BCLK edges per slot")
+            }
+            return null
+        }
+
+        val estimatedFsHz = if (wsPeriodUsList.isNotEmpty()) {
+            val sorted = wsPeriodUsList.sorted()
+            val medianPeriodUs = sorted[sorted.size / 2]
+            if (medianPeriodUs > 0.1f) 1_000_000f / medianPeriodUs else null
+        } else null
+
+        val hexPreview = previewHexList.joinToString(" ") + if (packetCounter > previewHexList.size) "…" else ""
+        return I2sPreview(
+            bclkLabel = bclkLabel,
+            wsLabel = wsLabel,
+            sdLabel = sdLabel,
+            wordBits = bits,
+            formatLabel = format.label,
+            estimatedFsHz = estimatedFsHz,
+            hexPreview = hexPreview,
+            sampleCount = packetCounter
+        )
     }
 
     private fun formatRelTime(us: Float): String =

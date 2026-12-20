@@ -170,7 +170,8 @@ fun MyLogicAnalyzerApp(viewModel: LogicAnalyzerViewModel) {
                         onOpenExportSheet = { viewModel.toggleExportSheet(true) },
                         onUpdateI2c = viewModel::updateI2cConfig,
                         onUpdateUart = viewModel::updateUartConfig,
-                        onUpdateSpi = viewModel::updateSpiConfig
+                        onUpdateSpi = viewModel::updateSpiConfig,
+                        onUpdateI2s = viewModel::updateI2sConfig
                     )
 
                     AppTab.TRIGGER -> TriggerConfigScreen(

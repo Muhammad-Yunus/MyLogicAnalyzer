@@ -59,6 +59,7 @@ import com.example.ui.theme.ChannelAmber
 import com.example.ui.theme.ChannelCyan
 import com.example.ui.theme.ChannelGreen
 import com.example.ui.theme.ChannelMagenta
+import com.example.ui.theme.ChannelTeal
 import com.example.ui.theme.CoralBadgeBorder
 import com.example.ui.theme.CoralEnd
 import com.example.ui.theme.CoralPrimary
@@ -104,6 +105,7 @@ fun WaveformScreen(
         if (proto.i2c.enabled) add(DecoderTrack("I2C", ChannelCyan, buffer.i2cBubbles))
         if (proto.uart.enabled) add(DecoderTrack("UART", ChannelMagenta, buffer.uartBubbles))
         if (proto.spi.enabled) add(DecoderTrack("SPI", ChannelGreen, buffer.spiBubbles))
+        if (proto.i2s.enabled) add(DecoderTrack("I2S", ChannelTeal, buffer.i2sBubbles))
     }
 
     Column(
@@ -196,6 +198,14 @@ fun WaveformScreen(
                     val s = buffer.spiPreview
                     add("SPI: ${s.byteCount} B • ${s.hexPreview.take(14)}")
                 }
+                if (proto.i2s.enabled && buffer.i2sPreview != null) {
+                    val a = buffer.i2sPreview
+                    val fsText = a.estimatedFsHz?.let { hz ->
+                        if (hz >= 1000f) String.format(Locale.US, " • %.1f kHz", hz / 1000f)
+                        else String.format(Locale.US, " • %.0f Hz", hz)
+                    } ?: ""
+                    add("I2S: ${a.sampleCount} W$fsText")
+                }
             }
             val summaryText = if (summaryParts.isNotEmpty()) {
                 summaryParts.joinToString("  |  ")
@@ -204,6 +214,7 @@ fun WaveformScreen(
             }
             val summaryAccent = when {
                 summaryParts.isEmpty() -> ChannelAmber
+                proto.i2s.enabled && buffer.i2sPreview != null -> ChannelTeal
                 proto.spi.enabled && buffer.spiPreview != null -> ChannelGreen
                 proto.uart.enabled && buffer.uartPreview != null -> ChannelMagenta
                 else -> ChannelCyan

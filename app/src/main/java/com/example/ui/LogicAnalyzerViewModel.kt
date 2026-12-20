@@ -12,6 +12,7 @@ import com.example.data.DecodedPacket
 import com.example.data.DiagnosticLogger
 import com.example.data.EdgeType
 import com.example.data.ExportFormat
+import com.example.data.I2sFormat
 import com.example.data.LogEntry
 import com.example.data.LogLevel
 import com.example.data.LogicAnalyzerRepository
@@ -593,12 +594,15 @@ class LogicAnalyzerViewModel(application: Application) : AndroidViewModel(applic
             i2cBubbles = buffer.i2cBubbles,
             uartBubbles = buffer.uartBubbles,
             spiBubbles = buffer.spiBubbles,
+            i2sBubbles = buffer.i2sBubbles,
             i2cPackets = buffer.i2cPackets,
             uartPackets = buffer.uartPackets,
             spiPackets = buffer.spiPackets,
+            i2sPackets = buffer.i2sPackets,
             decodedPackets = buffer.decodedPackets,
             uartPreview = buffer.uartPreview,
             spiPreview = buffer.spiPreview,
+            i2sPreview = buffer.i2sPreview,
             transferTimeMs = buffer.transferTimeMs,
             transferThroughputKbps = buffer.transferThroughputKbps,
             capturedAtMillis = buffer.capturedAtMillis
@@ -670,6 +674,32 @@ class LogicAnalyzerViewModel(application: Application) : AndroidViewModel(applic
         DiagnosticLogger.i(
             "CFG",
             "SPI: enabled=$enabled SCK=${CaptureBuffer.gpioToChannelLabel(sckChannelId)}(GP$sckChannelId) MOSI=${CaptureBuffer.gpioToChannelLabel(mosiChannelId)}(GP$mosiChannelId) MISO=$misoText CS=$csText"
+        )
+    }
+
+    fun updateI2sConfig(
+        enabled: Boolean = _uiState.value.protocolConfig.i2s.enabled,
+        bclkChannelId: Int = _uiState.value.protocolConfig.i2s.bclkChannelId,
+        wsChannelId: Int = _uiState.value.protocolConfig.i2s.wsChannelId,
+        sdChannelId: Int = _uiState.value.protocolConfig.i2s.sdChannelId,
+        wordBits: Int = _uiState.value.protocolConfig.i2s.wordBits,
+        format: I2sFormat = _uiState.value.protocolConfig.i2s.format
+    ) {
+        updateProtocolConfig { cfg ->
+            cfg.copy(
+                i2s = cfg.i2s.copy(
+                    enabled = enabled,
+                    bclkChannelId = bclkChannelId,
+                    wsChannelId = wsChannelId,
+                    sdChannelId = sdChannelId,
+                    wordBits = wordBits,
+                    format = format
+                )
+            )
+        }
+        DiagnosticLogger.i(
+            "CFG",
+            "I2S: enabled=$enabled BCLK=${CaptureBuffer.gpioToChannelLabel(bclkChannelId)}(GP$bclkChannelId) WS=${CaptureBuffer.gpioToChannelLabel(wsChannelId)}(GP$wsChannelId) SD=${CaptureBuffer.gpioToChannelLabel(sdChannelId)}(GP$sdChannelId) ${wordBits}b ${format.label}"
         )
     }
 

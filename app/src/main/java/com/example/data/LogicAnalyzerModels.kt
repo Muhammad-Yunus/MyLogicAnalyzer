@@ -106,16 +106,32 @@ data class SpiConfig(
     val csChannelId: Int? = null
 )
 
+enum class I2sFormat(val label: String) {
+    PHILIPS("Philips I2S"),
+    LEFT_JUSTIFIED("Left-Justified")
+}
+
+data class I2sConfig(
+    val enabled: Boolean = false,
+    val bclkChannelId: Int = 2, // CH0 (GP2)
+    val wsChannelId: Int = 3,   // CH1 (GP3)
+    val sdChannelId: Int = 4,   // CH2 (GP4)
+    val wordBits: Int = 16,
+    val format: I2sFormat = I2sFormat.PHILIPS
+)
+
 data class ProtocolConfig(
     val i2c: I2cConfig = I2cConfig(),
     val uart: UartConfig = UartConfig(),
-    val spi: SpiConfig = SpiConfig()
+    val spi: SpiConfig = SpiConfig(),
+    val i2s: I2sConfig = I2sConfig()
 ) {
     fun summarySubtitle(): String {
         val parts = buildList {
             if (i2c.enabled) add("I2C (${CaptureBuffer.gpioToChannelLabel(i2c.sclChannelId)}/${CaptureBuffer.gpioToChannelLabel(i2c.sdaChannelId)})")
             if (uart.enabled) add("UART (${CaptureBuffer.gpioToChannelLabel(uart.rxChannelId)})")
             if (spi.enabled) add("SPI (${CaptureBuffer.gpioToChannelLabel(spi.sckChannelId)}/${CaptureBuffer.gpioToChannelLabel(spi.mosiChannelId)})")
+            if (i2s.enabled) add("I2S (${CaptureBuffer.gpioToChannelLabel(i2s.bclkChannelId)}/${CaptureBuffer.gpioToChannelLabel(i2s.wsChannelId)}/${CaptureBuffer.gpioToChannelLabel(i2s.sdChannelId)})")
         }
         return if (parts.isEmpty()) "All protocol decoders disabled" else parts.joinToString(" • ")
     }
@@ -159,6 +175,17 @@ data class SpiPreview(
     val byteCount: Int
 )
 
+data class I2sPreview(
+    val bclkLabel: String,
+    val wsLabel: String,
+    val sdLabel: String,
+    val wordBits: Int,
+    val formatLabel: String,
+    val estimatedFsHz: Float?,
+    val hexPreview: String,
+    val sampleCount: Int
+)
+
 /**
  * Compact, zero-boxing storage for real hardware captures read from Pico 2 (RP2350) SRAM.
  * Every element in `packedSamples` holds up to 24 channels in bits 0..23.
@@ -174,12 +201,15 @@ class CaptureBuffer(
     val i2cBubbles: List<I2cBubble>,
     val uartBubbles: List<I2cBubble> = emptyList(),
     val spiBubbles: List<I2cBubble> = emptyList(),
+    val i2sBubbles: List<I2cBubble> = emptyList(),
     val i2cPackets: List<DecodedPacket> = emptyList(),
     val uartPackets: List<DecodedPacket> = emptyList(),
     val spiPackets: List<DecodedPacket> = emptyList(),
+    val i2sPackets: List<DecodedPacket> = emptyList(),
     val decodedPackets: List<DecodedPacket>,
     val uartPreview: UartPreview?,
     val spiPreview: SpiPreview?,
+    val i2sPreview: I2sPreview? = null,
     val transferTimeMs: Long,
     val transferThroughputKbps: Float,
     val capturedAtMillis: Long
